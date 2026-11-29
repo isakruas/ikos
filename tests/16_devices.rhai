@@ -207,8 +207,10 @@ for p in 0..8 { no_err("bar pin " + p.to_string(), cmd("io gpio wr " + p.to_stri
 same("all eight lit", bits(11, BAR), 0xFF);
 no_err("led on PD6", cmd("io gpio wr 30 1"));
 same("lit", device_pin(12, "anode"), 1);
+out_is("an output pin reads back its level", cmd("io gpio rd 30"), "1");
 no_err("toggle it", cmd("io gpio ctl 3 30"));
 same("off", device_pin(12, "anode"), 0);
+out_is("and after the toggle", cmd("io gpio rd 30"), "0");
 
 // ===== pwm: rgb led ========================================================
 no_err("red on OC1A (PD5)", cmd("dev add red pwm 0"));
