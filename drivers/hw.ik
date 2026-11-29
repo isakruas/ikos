@@ -127,5 +127,6 @@ ram mut $res_pins: u8 = 0
         D_CNT  -> { @cnt_stop() }
         D_ACMP -> { @acmp_stop() }
         D_XINT -> { @xint_stop($dev_addr[$d]) }
+        D_EXT  -> { @pin_ext_free($d) }
     }
 }

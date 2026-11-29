@@ -102,7 +102,7 @@
         loop 0..DEV_MAX -> $o {
             ? $dev_drv[$o] != 0 { ? $dev_bus[$o] == $d { @eperr() return } }
         }
-        ? $dev_drv[$d] != D_EXT { @dev_unclaim($d) }
+        @dev_unclaim($d)
         0 -> $dev_drv[$d]
         return
     }

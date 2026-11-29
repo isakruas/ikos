@@ -190,6 +190,7 @@ ram mut $boot_sla:  u8      = 0x50 # boot disk address (kernel setup)
 # Exchange table entries $x and $y, keeping bus references pointing at the
 # same devices.
 @dev_swap($x: u8, $y: u8) {
+    @pin_ext_swap($x, $y)
     loop 0..DEV_NAMEL -> $j {
         ram imut $t: u8 = $dev_name[($x * DEV_NAMEL) + $j]
         $dev_name[($y * DEV_NAMEL) + $j] -> $dev_name[($x * DEV_NAMEL) + $j]

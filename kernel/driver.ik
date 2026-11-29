@@ -80,6 +80,7 @@ const OP_JZ:    u8 = 0x21      # off        v   ->            jump if v == 0
 const OP_JNZ:   u8 = 0x22      # off        v   ->            jump if v != 0
 const OP_CALL:  u8 = 0x23      # off
 const OP_RET:   u8 = 0x24
+const OP_LDC:   u8 = 0x25      # off        i   -> code[off + i]  (tables)
 const OP_SYS:   u8 = 0x30      # n          (see @_vm_sys)
 
 # Fault codes, printed as "!<code>" by the shell.
@@ -95,6 +96,7 @@ const VMF_DATA:   u8 = 9       # data index out of range
 const VMF_BUSY:   u8 = 10      # interpreter already running (another process)
 const VMF_DEV:    u8 = 11      # the driver reported a device error (SYS FAIL)
 const VMF_BUS:    u8 = 12      # TWI bus timeout
+const VMF_ARG:    u8 = 15      # the op's argument is out of range (SYS BADARG)
 const VM_NOOP:    u8 = 0xFF    # the driver does not provide the op
 
 ram mut $drv_code:  u8[256] = 0    # DRV_SLOTS * DRV_CODE
@@ -239,7 +241,9 @@ ram mut $vm_busy:  u8  = 0
 #   18 PAR   [-> p]       the device's parameter
 #   19 CLAIM [p ->]       reserve pin p for this device (GPIO refuses it after)
 #   20 PWM   [ch v ->]    set PWM channel ch to duty v (needs a `pwm` device)
-# Pins a built-in device holds (USART, TWI, SPI) fault the op with VMF_IO.
+#   21 BADARG []          end the op with VMF_ARG (argument out of range)
+# Pins a built-in device or another extension device holds fault the op with
+# VMF_IO.
 # TWI status / received byte to the operand stack; a bus timeout faults.
 @_vm_twi_status($st: u8) {
     ? $st == I2C_TIMEOUT {
@@ -261,6 +265,8 @@ ram mut $vm_busy:  u8  = 0
     ram imut $pin: u8 = $p & 0xFF
     ? @_gpio_base($pin / 8) == 0 { VMF_IO -> $vm_fault return 0 }
     ? (@_bit($pin) & $pin_res[$pin / 8]) != 0 { VMF_IO -> $vm_fault return 0 }
+    ram imut $o: u8 = @pin_owner($pin)
+    ? $o != 0 { ? $o != $vm_dev + 1 { VMF_IO -> $vm_fault return 0 } }
     return 1
 }
 
@@ -323,7 +329,7 @@ ram mut $vm_busy:  u8  = 0
         19 -> {
             ram imut $p4: u16 = @_vm_pop()
             ? @_vm_pin($p4) == 1 {
-                ? @pin_ext_claim($p4 & 0xFF) == 0 { VMF_IO -> $vm_fault }
+                ? @pin_ext_claim($p4 & 0xFF, $vm_dev) == 0 { VMF_IO -> $vm_fault }
             }
         }
         20 -> {
@@ -331,6 +337,7 @@ ram mut $vm_busy:  u8  = 0
             ram imut $pc: u16 = @_vm_pop()
             ? @pwm_set($pc, $dv) == 0 { VMF_IO -> $vm_fault }
         }
+        21 -> { VMF_ARG -> $vm_fault }
         * -> { VMF_OPCODE -> $vm_fault }
     }
 }
@@ -405,6 +412,11 @@ ram mut $vm_busy:  u8  = 0
             $vm_rstk[$vm_rp] -> $vm_pc
         }
         OP_SYS -> { @_vm_sys(@_vm_fetch()) }
+        OP_LDC -> {
+            ram imut $o: u16 = @_vm_fetch() + @_vm_pop()
+            ? $o >= $vm_clen { VMF_PC -> $vm_fault return 0 }
+            @_vm_push($drv_code[$vm_cb + $o])
+        }
         * -> { VMF_OPCODE -> $vm_fault }
     }
     return 1

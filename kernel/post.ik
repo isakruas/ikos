@@ -235,7 +235,7 @@ ram mut $cfg_ecode: u8  = 0        # driver error of a failed init (E6)
             return 0
         }
         $e -> $cfg_ecode
-        ? $id != D_EXT { @dev_unclaim($d) }
+        @dev_unclaim($d)
         0 -> $dev_drv[$d]
         ? $e == E_LOAD { return 4 }
         return 6

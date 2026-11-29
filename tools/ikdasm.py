@@ -36,6 +36,7 @@ Source syntax (one statement per line, ';' or '#' starts a comment):
     .signed                 rd/ctl results are signed
     .op rd read             entry point of op init|rd|wr|ctl at label `read`
     .equ ADDR 0x48          named constant
+    .byte 0x3F, 0x06, ...   bytes in the code (tables for `ldc`)
     read:                   label (code offset)
         lit ADDR*2+1        mnemonic with an expression operand
         sys tx              syscalls by name or number
@@ -89,6 +90,7 @@ INSNS = {
     "jnz":   (0x22, "label"),
     "call":  (0x23, "label"),
     "ret":   (0x24, None),
+    "ldc":   (0x25, "label"),
     "sys":   (0x30, "sys"),
 }
 
@@ -96,7 +98,7 @@ SYSCALLS = {
     "start": 0, "stop": 1, "tx": 2, "rxa": 3, "rxn": 4, "spi": 5,
     "pin": 6, "setp": 7, "sleep": 8, "putc": 9, "putu": 10, "putx": 11,
     "puti": 12, "adc": 13, "ticks": 14, "fail": 15, "mode": 16,
-    "addr": 17, "par": 18, "claim": 19, "pwm": 20,
+    "addr": 17, "par": 18, "claim": 19, "pwm": 20, "badarg": 21,
 }
 
 # Device classes (kernel/dev.ik C_*), stored in header flags bits 4..6.
@@ -191,6 +193,8 @@ def assemble(src, path):
             symbols[parts[0]] = evaluate(parts[1], symbols, where)
         elif head in (".op", ".data", ".signed", ".class"):
             pass
+        elif head == ".byte":
+            pc += len([x for x in rest.split(",") if x.strip()])
         elif head in INSNS:
             pc += SIZES[INSNS[head][1]]
         else:
@@ -215,6 +219,14 @@ def assemble(src, path):
             if rest not in CLASSES:
                 raise AsmError(f"{where}: .class {'|'.join(CLASSES)}")
             flags = (flags & 0x0F) | (CLASSES[rest] << 4)
+            continue
+        if head == ".byte":
+            for x in rest.split(","):
+                if x.strip():
+                    v = evaluate(x.strip(), symbols, where)
+                    if not 0 <= v < 0x100:
+                        raise AsmError(f"{where}: {v} does not fit 8 bits")
+                    code.append(v)
             continue
         if head == ".op":
             parts = rest.split()

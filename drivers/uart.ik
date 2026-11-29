@@ -22,6 +22,7 @@
 #   wr a       send byte a (waits for the transmit buffer)
 #   ctl 0      1 if a received byte is waiting, else 0
 #   ctl 1 b    change the baud rate to b
+#   ctl 2      discard every received byte that is waiting
 #
 # The part has one USART, so only one `uart` device can be declared (the
 # second one fails with a resource conflict, POST E5).
@@ -57,6 +58,12 @@
                 ? $u2 == 0 { @dev_fail(E_ARG) return 0 }
                 @uart_init($u2)
                 return 0
+            }
+            ? $a == 2 {
+                loop * {
+                    ? @uart_available() == 0 { return 0 }
+                    @uart_receive()
+                }
             }
             @dev_fail(E_NOOP)
         }

@@ -61,18 +61,21 @@ check-drivers:
 
 # Boot disks. disk/default.txt is the disk for the IDE (build/disk.rhai, an
 # AT24C256 model to load on the breadboard; build/disk.bin, the raw image to
-# program into a real chip). Each tests/disks/<name>.txt becomes
+# program into a real chip; tests/devices/disk_default.rhai, the same disk for
+# tests/16_devices.rhai). Each tests/disks/<name>.txt becomes
 # tests/devices/disk_<name>.rhai; the manifests carry their @addr and @volid.
 TEST_DISKS = $(basename $(notdir $(wildcard tests/disks/*.txt)))
 
 disks:
 	@mkdir -p build
 	python3 tools/mkdisk.py disk/default.txt -o build/disk.bin --rhai build/disk.rhai
+	python3 tools/mkdisk.py disk/default.txt --rhai tests/devices/disk_default.rhai
 	@for d in $(TEST_DISKS); do \
 	  python3 tools/mkdisk.py tests/disks/$$d.txt --rhai tests/devices/disk_$$d.rhai || exit 1; \
 	done
 
 check-disks:
+	python3 tools/mkdisk.py --check disk/default.txt --rhai tests/devices/disk_default.rhai
 	@for d in $(TEST_DISKS); do \
 	  python3 tools/mkdisk.py --check tests/disks/$$d.txt --rhai tests/devices/disk_$$d.rhai || exit 1; \
 	done

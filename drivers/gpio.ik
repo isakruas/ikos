@@ -29,7 +29,8 @@
 # are refused with E_RES, as is a pin the part does not have (E_ARG).
 
 ram mut $pin_res: u8[4] = 0    # pins held by built-in devices, one bit per pin
-ram mut $pin_ext: u8[4] = 0    # pins claimed by extension devices
+ram mut $pin_own: u8[16] = 0   # extension device holding each pin: device
+                               # index + 1, or 0; 4 bits per pin
 
 ? target == atmega32 {
     const PIN_UART: u8 = 24      # PD0 RXD, PD1 TXD
@@ -78,6 +79,7 @@ ram mut $pin_ext: u8[4] = 0    # pins claimed by extension devices
     loop 0..$n -> $k {
         ram imut $p: u8 = $pin + $k
         ? ($pin_res[$p / 8] & @_bit($p)) != 0 { return 0 }
+        ? @pin_owner($p) != 0 { return 0 }
     }
     loop 0..$n -> $k {
         ram imut $p2: u8 = $pin + $k
@@ -96,16 +98,53 @@ ram mut $pin_ext: u8[4] = 0    # pins claimed by extension devices
 @pin_check($pin: u8) -> u8 {
     ? $pin >= 32 { return E_ARG }
     ? @_gpio_base($pin / 8) == 0 { return E_ARG }
-    ? (($pin_res[$pin / 8] | $pin_ext[$pin / 8]) & @_bit($pin)) != 0 { return E_RES }
+    ? ($pin_res[$pin / 8] & @_bit($pin)) != 0 { return E_RES }
+    ? @pin_owner($pin) != 0 { return E_RES }
     return 0
 }
 
-# An extension device takes pin $pin for itself. Returns 0 if it is taken.
-@pin_ext_claim($pin: u8) -> u8 {
-    ram imut $m: u8 = @_bit($pin)
-    ? (($pin_res[$pin / 8] | $pin_ext[$pin / 8]) & $m) != 0 { return 0 }
-    $pin_ext[$pin / 8] | $m -> $pin_ext[$pin / 8]
+# The extension device holding $pin, plus 1, or 0.
+@pin_owner($pin: u8) -> u8 {
+    ram imut $v: u8 = $pin_own[$pin / 2]
+    ? ($pin & 1) == 1 { return $v / 16 }
+    return $v & 0x0F
+}
+
+@_pin_own_set($pin: u8, $o: u8) {
+    ram imut $v: u8 = $pin_own[$pin / 2]
+    ? ($pin & 1) == 1 {
+        ($v & 0x0F) | ($o * 16) -> $pin_own[$pin / 2]
+        return
+    }
+    ($v & 0xF0) | $o -> $pin_own[$pin / 2]
+}
+
+# Extension device $d takes pin $pin for itself (again, if it already holds
+# it). Returns 0 if a built-in or another extension device holds it.
+@pin_ext_claim($pin: u8, $d: u8) -> u8 {
+    ? ($pin_res[$pin / 8] & @_bit($pin)) != 0 { return 0 }
+    ram imut $o: u8 = @pin_owner($pin)
+    ? $o == $d + 1 { return 1 }
+    ? $o != 0 { return 0 }
+    @_pin_own_set($pin, $d + 1)
     return 1
+}
+
+# Release every pin extension device $d holds (removed, or its init failed).
+@pin_ext_free($d: u8) {
+    loop 0..32 -> $p {
+        ? @pin_owner($p) == $d + 1 { @_pin_own_set($p, 0) }
+    }
+}
+
+# Device slots $x and $y were exchanged: so are the pins they hold.
+@pin_ext_swap($x: u8, $y: u8) {
+    loop 0..32 -> $p {
+        ram imut $o: u8 = @pin_owner($p)
+        ? $o == $x + 1 { @_pin_own_set($p, $y + 1) } : {
+            ? $o == $y + 1 { @_pin_own_set($p, $x + 1) }
+        }
+    }
 }
 
 # Raw pin access for drivers that own the pin (no reservation check).
