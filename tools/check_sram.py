@@ -19,17 +19,18 @@
 """Check that the compiler's statics end below the hand-placed kernel state.
 
 The compiler places file-scope variables (and SRAM string literals) from the
-bottom of SRAM upward; kernel/memory.ik places kernel state from KSTATE upward.
-Reads the `SRAM_BYTES=` line of `ik8b build --report` and the `target` line of
-boot.ik and fails if the two regions overlap.
+bottom of SRAM upward; kernel/memory.ik places kernel state from BSS_BASE
+upward. Reads the `SRAM_BYTES=` line of `ik8b build --report`, the `target`
+line of boot.ik and BSS_BASE from kernel/memory.ik, and fails if the two
+regions overlap.
 
     tools/check_sram.py build/report.txt boot.ik
 """
 
+import os
 import re
 import sys
 
-KSTATE = 0x0340                      # kernel/memory.ik: PROC_STATE / BSS_BASE
 SRAM_START = {"atmega32": 0x0060, "atmega328p": 0x0100}
 
 
@@ -49,13 +50,20 @@ def main(argv):
     if target not in SRAM_START:
         print(f"check_sram: no SRAM start known for target '{target}'", file=sys.stderr)
         return 1
+    mem = os.path.join(os.path.dirname(os.path.abspath(boot)), "kernel", "memory.ik")
+    with open(mem) as f:
+        b = re.search(r"^const BSS_BASE:\s*u16\s*=\s*(0x[0-9A-Fa-f]+)", f.read(), re.M)
+    if not b:
+        print(f"check_sram: no BSS_BASE in {mem}", file=sys.stderr)
+        return 1
+    kstate = int(b.group(1), 16)
     end = SRAM_START[target] + int(m.group(1))
-    if end > KSTATE:
+    if end > kstate:
         print(f"check_sram: {target} statics end at 0x{end:04X}, past kernel state at "
-              f"0x{KSTATE:04X}", file=sys.stderr)
+              f"0x{kstate:04X}", file=sys.stderr)
         return 1
     print(f"statics 0x{SRAM_START[target]:04X}..0x{end - 1:04X}, "
-          f"{KSTATE - end} B below kernel state ({target})")
+          f"{kstate - end} B below kernel state ({target})")
     return 0
 
 

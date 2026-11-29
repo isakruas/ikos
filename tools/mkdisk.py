@@ -23,9 +23,12 @@ A manifest lists the files to put on the volume, one per line:
     etc/boot   tests/disks/basic.boot     # <path on the volume> <source file>
     drv/lm75   drivers/ikd/lm75.ikd
     tmp/                                  # an empty directory
+    @addr  51                             # chip address (hex, default 50)
+    @volid 0x2E02                         # volume id (default 0x1D01)
 
-Directories are created as needed. Paths are relative to the manifest's
-directory's repository root (the current directory). Outputs:
+Directories are created as needed. Source paths are relative to the current
+directory (the repository root). --addr and --volid override the manifest.
+Outputs:
 
     tools/mkdisk.py disk.txt -o disk.bin            raw image (32768 bytes)
     tools/mkdisk.py disk.txt --rhai disk.rhai       an IDE device model of an
@@ -107,21 +110,25 @@ def build(entries, volid):
 
 
 def read_manifest(path):
+    """Entries [(path, bytes or None)] and the `@addr` / `@volid` options."""
     entries = []
+    opts = {}
     with open(path) as f:
         for n, line in enumerate(f, 1):
             line = line.split("#", 1)[0].strip()
             if not line:
                 continue
             parts = line.split()
-            if len(parts) == 1 and parts[0].endswith("/"):
+            if parts[0] in ("@addr", "@volid") and len(parts) == 2:
+                opts[parts[0][1:]] = int(parts[1], 16 if parts[0] == "@addr" else 0)
+            elif len(parts) == 1 and parts[0].endswith("/"):
                 entries.append((parts[0], None))
             elif len(parts) == 2:
                 with open(parts[1], "rb") as src:
                     entries.append((parts[0], src.read()))
             else:
-                raise DiskError(f"{path}:{n}: '<path> <file>' or '<dir>/'")
-    return entries
+                raise DiskError(f"{path}:{n}: '<path> <file>', '<dir>/', '@addr <hex>' or '@volid <n>'")
+    return entries, opts
 
 
 MODEL = r'''// AT24C256 EEPROM at 0x{addr:02X} preloaded with an ikOS boot disk.
@@ -229,12 +236,15 @@ def main(argv):
     ap.add_argument("manifest")
     ap.add_argument("-o", dest="bin")
     ap.add_argument("--rhai")
-    ap.add_argument("--addr", type=lambda v: int(v, 16), default=0x50)
-    ap.add_argument("--volid", type=lambda v: int(v, 0), default=0x1D01)
+    ap.add_argument("--addr", type=lambda v: int(v, 16))
+    ap.add_argument("--volid", type=lambda v: int(v, 0))
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args(argv[1:])
     try:
-        img = build(read_manifest(a.manifest), a.volid)
+        entries, opts = read_manifest(a.manifest)
+        addr = a.addr if a.addr is not None else opts.get("addr", 0x50)
+        volid = a.volid if a.volid is not None else opts.get("volid", 0x1D01)
+        img = build(entries, volid)
     except (DiskError, OSError) as e:
         print(f"mkdisk: {e}", file=sys.stderr)
         return 1
@@ -242,7 +252,7 @@ def main(argv):
     if a.bin:
         outs[a.bin] = img
     if a.rhai:
-        outs[a.rhai] = model(img, a.manifest, a.addr).encode()
+        outs[a.rhai] = model(img, a.manifest, addr).encode()
     stale = []
     for path, data in outs.items():
         if a.check:

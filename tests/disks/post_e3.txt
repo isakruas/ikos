@@ -1,1 +1,2 @@
 etc/boot tests/disks/post_e3.boot
+@addr 51

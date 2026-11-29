@@ -617,6 +617,10 @@ ram mut $drv_err: u8 = 0
 # Takes the device's class and sign flag from the image header.
 @drv_attach($d: u8) -> u8 {
     ram imut $loc: u16 = $dev_src[$d]
+    # The image was found on one volume; on another (a swapped disk) the
+    # location means nothing until the device is declared again.
+    E_LOAD -> $drv_err
+    ? @fs_volid(@loc_dev($loc)) != $dev_vol[$d] { return 0xFF }
     ram mut $s: u8 = @_drv_slot_of($loc)
     ? $s != 0xFF {
         ? @_drv_fresh($s) == 0 {

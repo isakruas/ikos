@@ -214,6 +214,7 @@ ram mut $cfg_ecode: u8  = 0        # driver error of a failed init (E6)
     ($addr & 0xFF) -> $dev_addr[$d]
     $par -> $dev_par[$d]
     $src -> $dev_src[$d]
+    ? $id == D_EXT { @fs_volid(@loc_dev($src)) -> $dev_vol[$d] }
     $fl -> $dev_flags[$d]
     0 -> $dev_lock[$d]
     C_VAL -> $dev_cls[$d]

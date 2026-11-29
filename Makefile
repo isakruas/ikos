@@ -6,10 +6,11 @@
 #   make run       # compile and simulate (LIMIT overrides the instruction cap)
 #   make test      # run the Rhai test suite (tests/*.rhai) via the IDE runner
 #   make drivers   # assemble the loadable drivers (*.s -> .ikd + install .sh)
+#   make disks     # build the boot disks (build/disk.*, tests/devices/disk_*)
 #   make docs      # build the HTML manual
 #   make clean     # remove the compiled kernel images
 
-.PHONY: all toolchain build run test drivers check-drivers docs clean
+.PHONY: all toolchain build run test drivers check-drivers disks check-disks docs clean
 
 # Toolchain from the submodule.
 IK8B                 = tools/ikide/tools/ik8b/ik8b
@@ -27,22 +28,22 @@ all: build
 toolchain:
 	@$(MAKE) -C tools/ikide/tools/ik8b build
 
-# Compile, then check that the compiler's statics stay below the kernel state
-# that kernel/memory.ik places at 0x0340.
+# Compile for size (-Os), then check that the compiler's statics stay below the
+# kernel state that kernel/memory.ik places at BSS_BASE.
 build:
 	@mkdir -p build
-	$(IK8B) build boot.ik -o build/boot.hex --report > build/report.txt
+	$(IK8B) build boot.ik -Os -o build/boot.hex --report > build/report.txt
 	@cat build/report.txt
 	@python3 tools/check_sram.py build/report.txt boot.ik
 
 run:
 	@mkdir -p build
-	$(IK8B) run boot.ik -o build/boot.hex --limit $(LIMIT)
+	$(IK8B) run boot.ik -Os -o build/boot.hex --limit $(LIMIT)
 
 # Run tests/*.rhai through the IDE's headless test runner, built from the
 # vendored submodule, in the same rust:latest Docker as the rest of the project.
 # The suite compiles boot.ik in-process, so no prior `make build` is needed.
-test: check-drivers
+test: check-drivers check-disks
 	docker run --rm -v "$(CURDIR):/ikos" -w /ikos rust:latest \
 	  bash -c "export PATH=/usr/local/cargo/bin:\$$PATH; \
 	    cargo build --release --manifest-path $(IKIDE)/Cargo.toml --bin ikide; rc=\$$?; \
@@ -57,6 +58,24 @@ drivers:
 # Fail if a committed .ikd/.sh or an embedded install block is out of date.
 check-drivers:
 	python3 tools/ikdasm.py --check $(DRIVERS) $(addprefix --sync ,$(DRIVER_TESTS))
+
+# Boot disks. disk/default.txt is the disk for the IDE (build/disk.rhai, an
+# AT24C256 model to load on the breadboard; build/disk.bin, the raw image to
+# program into a real chip). Each tests/disks/<name>.txt becomes
+# tests/devices/disk_<name>.rhai; the manifests carry their @addr and @volid.
+TEST_DISKS = $(basename $(notdir $(wildcard tests/disks/*.txt)))
+
+disks:
+	@mkdir -p build
+	python3 tools/mkdisk.py disk/default.txt -o build/disk.bin --rhai build/disk.rhai
+	@for d in $(TEST_DISKS); do \
+	  python3 tools/mkdisk.py tests/disks/$$d.txt --rhai tests/devices/disk_$$d.rhai || exit 1; \
+	done
+
+check-disks:
+	@for d in $(TEST_DISKS); do \
+	  python3 tools/mkdisk.py --check tests/disks/$$d.txt --rhai tests/devices/disk_$$d.rhai || exit 1; \
+	done
 
 docs:
 	@$(MAKE) -C docs html

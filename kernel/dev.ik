@@ -88,6 +88,7 @@ ram mut $dev_bus:   u8[8]   = 0    # bus device, or NODEV
 ram mut $dev_addr:  u8[8]   = 0    # bus address or first number
 ram mut $dev_par:   u16[8]  = 0    # parameter
 ram mut $dev_src:   u16[8]  = 0    # extension image location
+ram mut $dev_vol:   u16[8]  = 0    # id of the volume holding that image
 ram mut $dev_cls:   u8[8]   = 0    # class
 ram mut $dev_flags: u8[8]   = 0
 ram mut $dev_lock:  u8[8]   = 0    # owner pid + 1, or 0
@@ -220,6 +221,9 @@ ram mut $boot_sla:  u8      = 0x50 # boot disk address (kernel setup)
     $dev_src[$x] -> $w
     $dev_src[$y] -> $dev_src[$x]
     $w -> $dev_src[$y]
+    $dev_vol[$x] -> $w
+    $dev_vol[$y] -> $dev_vol[$x]
+    $w -> $dev_vol[$y]
     loop 0..DEV_MAX -> $d {
         ? $dev_bus[$d] == $x { $y -> $dev_bus[$d] } : {
             ? $dev_bus[$d] == $y { $x -> $dev_bus[$d] }
