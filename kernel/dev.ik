@@ -99,7 +99,7 @@ ram mut $dev_ed:    u8[3]   = 0    # per process: the device that raised it
 ram mut $dev_cur:   u8      = 0    # device of the running operation
 ram mut $dev_res:   u8      = 0    # the running operation produced a value
 ram mut $dev_quiet: u8      = 0    # do not record errors (console output)
-ram mut $res_used:  u8      = 0    # R_* peripherals claimed by devices
+ram mut $res_used:  u16     = 0    # R_* peripherals claimed by devices
 ram mut $boot_sla:  u8      = 0x50 # boot disk address (kernel setup)
 
 # --- errors ----------------------------------------------------------------
@@ -177,7 +177,10 @@ ram mut $boot_sla:  u8      = 0x50 # boot disk address (kernel setup)
         D_UART -> { return C_CHR }
         D_I2C  -> { return C_BUS }
         D_SPI  -> { return C_BUS }
+        D_PWM  -> { return C_OUT }
         D_CNT  -> { return C_VAL }
+        D_ACMP -> { return C_VAL }
+        D_XINT -> { return C_VAL }
         D_EE   -> { return C_BLK }
         D_AT24 -> { return C_BLK }
     }

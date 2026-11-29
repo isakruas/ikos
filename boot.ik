@@ -38,6 +38,9 @@ import drivers/gpio
 import drivers/adc
 import drivers/spi
 import drivers/pwm
+import drivers/cnt
+import drivers/acmp
+import drivers/xint
 import drivers/hw
 import kernel/sched
 import kernel/syscall

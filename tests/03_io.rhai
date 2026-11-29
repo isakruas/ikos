@@ -49,8 +49,8 @@ for d in ["uart0 uart chr 9600", "i2c0 i2c bus", "disk0 at24 blk i2c0 50", "spi0
 }
 
 // ===== memory ==============================================================
-no_err("poke a kernel scratch byte", cmd("poke 0302 41"));
-out_is("peek reads it back", cmd("peek 0302"), "41");
+no_err("poke a kernel scratch byte", cmd("poke 0332 41"));
+out_is("peek reads it back", cmd("peek 0332"), "41");
 
 // ===== spi =================================================================
 out_is("spi_echo returns mosi+1", cmd("io spi0 rd 0x41"), "66");

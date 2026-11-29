@@ -51,7 +51,13 @@
                     @putc(32)
                     @put_hex($dev_addr[$d])
                 } : {
-                    ? $dev_addr[$d] != 0 {
+                    # n1 is shown when set, when n2 follows it, and always for
+                    # the drivers whose n1 picks a channel, mode or line.
+                    ram mut $show: u8 = 0
+                    ? $dev_addr[$d] != 0 { 1 -> $show }
+                    ? $dev_par[$d] != 0 { ? $dev_drv[$d] >= D_PWM { 1 -> $show } }
+                    ? $dev_drv[$d] >= D_PWM { ? $dev_drv[$d] <= D_XINT { 1 -> $show } }
+                    ? $show == 1 {
                         @putc(32)
                         @put_u16($dev_addr[$d])
                     }

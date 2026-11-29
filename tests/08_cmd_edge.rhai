@@ -90,14 +90,14 @@ fn has_all(name, raw, list) {
 check("kernel reaches the shell prompt", step_until_uart("$ ", 40000000));
 
 // ===== peek/poke on a kernel scratch byte (tree's per-depth flags) ========
-no_err("clear the scratch byte", cmd("poke 0302 00"));
-has("reads back 0", cmd("peek 0302"), "0");
-no_err("set all bits", cmd("poke 0302 ff"));
-has("reads back FF", cmd("peek 0302"), "FF");
+no_err("clear the scratch byte", cmd("poke 0332 00"));
+has("reads back 0", cmd("peek 0332"), "0");
+no_err("set all bits", cmd("poke 0332 ff"));
+has("reads back FF", cmd("peek 0332"), "FF");
 
 // ===== missing-argument errors =============================================
 has("slp without a count errors", cmd("slp"), "?");
-has("poke without a value errors", cmd("poke 0302"), "?");
+has("poke without a value errors", cmd("poke 0332"), "?");
 has("peek without an address errors", cmd("peek"), "?");
 
 // ===== name longer than FS_NAMELEN (8) is truncated, not rejected ==========

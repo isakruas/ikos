@@ -72,10 +72,10 @@ check("mutual recursion stops with an error", body_of(cmd("run a")).ends_with("?
 out_is("the shell is intact", cmd("say alive"), "alive");
 
 // ===== stack canary =========================================================
-// Clobber the lowest byte of the shell stack (STK0_BOT = 0x0670). The scheduler
+// Clobber the lowest byte of the shell stack (STK0_BOT = 0x06A0). The scheduler
 // checks it when the shell yields while waiting for input.
 uart_clear();
-uart_send("poke 0670 00");
+uart_send("poke 06A0 00");
 uart_byte(13);
 check("the scheduler reports the overrun and restarts the shell (init, prompt)",
       step_until_uart("!stk 0\n\n/$ ", 20000000));

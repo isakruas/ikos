@@ -1,0 +1,2 @@
+etc/boot tests/disks/timers.boot
+drv/dim tests/ikd/dim.ikd

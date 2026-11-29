@@ -21,56 +21,111 @@
         D_GPIO -> { return @gpio_op($op, $a, $b) }
         D_ADC  -> { return @adc_op($op, $a) }
         D_SPI  -> { return @spi_op($op, $a, $dev_par[$d]) }
+        D_PWM  -> { return @pwm_op($d, $op, $a) }
+        D_CNT  -> { return @cnt_op($d, $op) }
+        D_ACMP -> { return @acmp_op($d, $op) }
+        D_XINT -> { return @xint_op($d, $op, $a, $b) }
     }
     @dev_fail(E_NOOP)
     return 0
 }
 
 # Peripherals a built-in device claims (R_*), and its pins.
-const R_USART: u8 = 0x01
-const R_TWI:   u8 = 0x02
-const R_SPI:   u8 = 0x04
-const R_ADC:   u8 = 0x08
-const R_EE:    u8 = 0x10
-const R_GPIO:  u8 = 0x20
-const R_T1:    u8 = 0x40
-const R_T2:    u8 = 0x80
+const R_USART: u16 = 0x0001
+const R_TWI:   u16 = 0x0002
+const R_SPI:   u16 = 0x0004
+const R_ADC:   u16 = 0x0008
+const R_EE:    u16 = 0x0010
+const R_GPIO:  u16 = 0x0020
+const R_T1A:   u16 = 0x0040    # Timer1 compare unit A (pwm 0)
+const R_T1B:   u16 = 0x0080    # Timer1 compare unit B (pwm 1)
+const R_T2:    u16 = 0x0100    # Timer2 (pwm 2)
+const R_ACMP:  u16 = 0x0200
+const R_INT0:  u16 = 0x0400    # INT1 = 0x0800, INT2 = 0x1000
 
-@_res_of($id: u8) -> u8 {
-    switch $id {
+@_res_of($d: u8) -> u16 {
+    ram imut $n: u8 = $dev_addr[$d]
+    switch $dev_drv[$d] {
         D_UART -> { return R_USART }
         D_I2C  -> { return R_TWI }
         D_SPI  -> { return R_SPI }
         D_ADC  -> { return R_ADC }
         D_EE   -> { return R_EE }
         D_GPIO -> { return R_GPIO }
+        D_PWM  -> {
+            ? $n == 0 { return R_T1A }
+            ? $n == 1 { return R_T1B }
+            return R_T2
+        }
+        D_CNT  -> { return R_T1A | R_T1B }
+        D_ACMP -> { return R_ACMP }
+        D_XINT -> {
+            ram mut $r: u16 = R_INT0
+            loop 0..($n & 3) -> $k { $r * 2 -> $r }
+            return $r
+        }
     }
     return 0
 }
 
-# Claim the peripheral and pins of built-in device $d. Returns 0 or E_RES.
+# First pin and pin count of built-in device $d (count 0: none).
+ram mut $res_pins: u8 = 0
+@_pins_of($d: u8) -> u8 {
+    ram imut $n: u8 = $dev_addr[$d]
+    1 -> $res_pins
+    switch $dev_drv[$d] {
+        D_UART -> {
+            2 -> $res_pins
+            return PIN_UART
+        }
+        D_I2C  -> {
+            2 -> $res_pins
+            return PIN_I2C
+        }
+        D_SPI  -> {
+            4 -> $res_pins
+            return PIN_SS
+        }
+        D_PWM  -> { return @pwm_pin($n) }
+        D_CNT  -> { return @cnt_pin($n) }
+        D_ACMP -> {
+            2 -> $res_pins
+            return ACMP_PIN
+        }
+        D_XINT -> { return @xint_pin($n) }
+    }
+    0 -> $res_pins
+    return 0
+}
+
+# Claim the peripheral and pins of built-in device $d. Returns 0 or E_RES
+# (or E_ARG for a channel, mode or line the part does not have).
 @dev_claim($d: u8) -> u8 {
     ram imut $id: u8 = $dev_drv[$d]
-    ram imut $r: u8 = @_res_of($id)
+    ram imut $n: u8 = $dev_addr[$d]
+    ? $id == D_PWM { ? $n > 2 { return E_ARG } }
+    ? $id == D_CNT { ? $n > 1 { return E_ARG } }
+    ? $id == D_XINT { ? $n >= XINT_LINES { return E_ARG } }
+    ram imut $r: u16 = @_res_of($d)
     ? ($res_used & $r) != 0 { return E_RES }
-    ram mut $ok: u8 = 1
-    switch $id {
-        D_UART -> { @pin_claim(PIN_UART, 2) -> $ok }
-        D_I2C  -> { @pin_claim(PIN_I2C, 2) -> $ok }
-        D_SPI  -> { @pin_claim(PIN_SS, 4) -> $ok }
+    ram imut $p: u8 = @_pins_of($d)
+    ? $res_pins != 0 {
+        ? @pin_claim($p, $res_pins) == 0 { return E_RES }
     }
-    ? $ok == 0 { return E_RES }
     $res_used | $r -> $res_used
     return 0
 }
 
-# Give back what @dev_claim took (an optional device that failed, `dev rm`).
+# Give back what @dev_claim took (an optional device that failed, `dev rm`),
+# stopping the peripheral's interrupt.
 @dev_unclaim($d: u8) {
-    ram imut $id: u8 = $dev_drv[$d]
-    $res_used & ~@_res_of($id) -> $res_used
-    switch $id {
-        D_UART -> { @pin_free(PIN_UART, 2) }
-        D_I2C  -> { @pin_free(PIN_I2C, 2) }
-        D_SPI  -> { @pin_free(PIN_SS, 4) }
+    $res_used & ~@_res_of($d) -> $res_used
+    ram imut $p: u8 = @_pins_of($d)
+    ? $res_pins != 0 { @pin_free($p, $res_pins) }
+    switch $dev_drv[$d] {
+        D_PWM  -> { @_pwm_apply($dev_addr[$d], 0) }
+        D_CNT  -> { @cnt_stop() }
+        D_ACMP -> { @acmp_stop() }
+        D_XINT -> { @xint_stop($dev_addr[$d]) }
     }
 }
