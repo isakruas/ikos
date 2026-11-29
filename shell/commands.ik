@@ -42,6 +42,14 @@
     return 0
 }
 
+# Value of the hex digit $c, or 16 if it is not one.
+@_hexdig($c: u8) -> u8 {
+    ? $c >= 48 { ? $c <= 57 { return $c - 48 } }
+    ram imut $cl: u8 = $c | 32
+    ? $cl >= 97 { ? $cl <= 102 { return $cl - 87 } }
+    return 16
+}
+
 @_hex16($p: ptr ram u8) -> u16 {
     ram mut $v: u16 = 0
     ram mut $i: u16 = 0
@@ -49,11 +57,7 @@
         ? *($p + 1) == 120 { 2 -> $i }
     }
     loop * {
-        ram imut $c: u8 = *($p + $i)
-        ram mut $d: u8 = 16
-        ? $c >= 48 { ? $c <= 57 { $c - 48 -> $d } }
-        ram imut $cl: u8 = $c | 32
-        ? $cl >= 97 { ? $cl <= 102 { $cl - 87 -> $d } }
+        ram imut $d: u8 = @_hexdig(*($p + $i))
         ? $d == 16 { return $v }
         $v * 16 + $d -> $v
         $i + 1 -> $i
@@ -198,6 +202,25 @@
     }
     $parent_loc -> *$parent_loc_out
     return $path + $fn_offset
+}
+
+# Resolve $path to a file, creating it in its parent directory if it does not
+# exist. Returns the packed location, or 0xFFFF if the parent is missing, the
+# volume is full, or $path names a directory.
+@_open_file($path: u16) -> u16 {
+    ram mut $parent_loc: u16 = 0
+    ram imut $fn_ptr: u16 = @_resolve_parent($path, &$parent_loc)
+    ? $parent_loc == 0xFFFF { return 0xFFFF }
+    ram mut $loc: u16 = @fs_resolve($path, @_cwd())
+    ? $loc == 0xFFFF {
+        # fs_mknode returns a bare node index; pack it with the parent's
+        # device so a file on a mounted volume lives on that device.
+        ram imut $nn: u16 = @fs_mknode(@loc_dev($parent_loc), @loc_node($parent_loc), $fn_ptr, FS_FILE)
+        ? $nn == 0xFFFF { return 0xFFFF }
+        return @loc(@loc_dev($parent_loc), $nn)
+    }
+    ? @fs_type(@loc_dev($loc), @loc_node($loc)) != FS_FILE { return 0xFFFF }
+    return $loc
 }
 
 @_mkdir_new($arg: u16, $type: u8) {
@@ -519,6 +542,119 @@
 
 # Background job: run the script at BG_FILE + pid*2 line by line, yielding between
 # commands so the shell stays responsive.
+# hex <file> <hh hh ...>   append bytes given as hex pairs to <file> (created if
+# missing). Spaces between pairs are optional. Used to install binary files
+# such as driver images over the serial console.
+@cmd_hex($arg: u16) {
+    ? $arg == 0 { @eperr() return }
+    ram imut $data: u16 = @_split($arg)
+    ? $data == 0 { @eperr() return }
+    # Validate the whole payload before creating or touching the file.
+    ram ptr u8 $d = $data
+    ram mut $n: u16 = 0
+    ram mut $i: u16 = 0
+    loop 0..64 -> $k {
+        ram imut $c: u8 = *($d + $i)
+        ? $c == 0 { 64 -> $k } : {
+            ? $c == 32 { $i + 1 -> $i } : {
+                ? @_hexdig($c) == 16 { @eperr() return }
+                ? @_hexdig(*($d + $i + 1)) == 16 { @eperr() return }
+                $i + 2 -> $i
+                $n + 1 -> $n
+            }
+        }
+    }
+    ? $n == 0 { @eperr() return }
+    ram imut $loc: u16 = @_open_file($arg)
+    ? $loc == 0xFFFF { @eperr() return }
+    ram imut $dev: u8 = @loc_dev($loc)
+    ram imut $node: u16 = @loc_node($loc)
+    0 -> $i
+    loop 0..$n -> $k {
+        loop 0..64 -> $q {
+            ? *($d + $i) == 32 { $i + 1 -> $i } : { 64 -> $q }
+        }
+        ram imut $hi: u8 = @_hexdig(*($d + $i))
+        ram imut $lo: u8 = @_hexdig(*($d + $i + 1))
+        @fs_append_byte($dev, $node, ($hi * 16) + $lo)
+        $i + 2 -> $i
+    }
+}
+
+# Number argument: "0x.." hex, otherwise decimal arithmetic as in `set`.
+@_num($p: u16) -> u16 {
+    ? $p == 0 { return 0 }
+    ram ptr u8 $c = $p
+    ? *$c == 48 { ? *($c + 1) == 120 { return @_hex16($c) } }
+    return @_eval($p)
+}
+
+@_drv_fault($rc: u8) {
+    @putc(33)
+    @put_u16($rc)
+    @nl()
+}
+
+# drv            list resident drivers (slot, name, code bytes)
+# drv ld <name>  load drv/<name> and run its init op
+# drv ul <name>  unload a resident driver
+@cmd_drv($arg: u16) {
+    ? $arg == 0 {
+        @drv_list()
+        return
+    }
+    ram imut $name: u16 = @_split($arg)
+    ? $name == 0 { @eperr() return }
+    ram ptr u8 $op = $arg
+    ? @_streq($op, "ld") == 1 {
+        ? @drv_load($name) == 0xFF {
+            ? @drv_last_fault() != 0 { @_drv_fault(@drv_last_fault()) } : { @eperr() }
+        }
+        return
+    }
+    ? @_streq($op, "ul") == 1 {
+        ram imut $s: u8 = @drv_slot($name)
+        ? $s == 0xFF { @eperr() return }
+        ? @drv_unload($s) == 0 { @eperr() }
+        return
+    }
+    @eperr()
+}
+
+# io <name> <op> [a] [b]   run op i(nit), r(ead), w(rite) or c(trl) of driver
+# <name>, loading it on first use. A result left by the op is printed.
+@cmd_io($arg: u16) {
+    ? $arg == 0 { @eperr() return }
+    ram imut $opp: u16 = @_split($arg)
+    ? $opp == 0 { @eperr() return }
+    ram imut $ap: u16 = @_split($opp)
+    ram mut $bp: u16 = 0
+    ? $ap != 0 { @_split($ap) -> $bp }
+    ram ptr u8 $o = $opp
+    ram mut $op: u8 = 0xFF
+    switch *$o {
+        105 -> { 0 -> $op }     # i
+        114 -> { 1 -> $op }     # r
+        119 -> { 2 -> $op }     # w
+        99  -> { 3 -> $op }     # c
+    }
+    ? $op == 0xFF { @eperr() return }
+    ram imut $a: u16 = @_num($ap)
+    ram imut $b: u16 = @_num($bp)
+    ram imut $s: u8 = @drv_load($arg)
+    ? $s == 0xFF {
+        ? @drv_last_fault() != 0 { @_drv_fault(@drv_last_fault()) } : { @eperr() }
+        return
+    }
+    ram imut $rc: u8 = @vm_call($s, $op, $a, $b)
+    ? $rc == VM_NOOP { @eperr() return }
+    ? $rc != 0 { @_drv_fault($rc) return }
+    ? @vm_has_result() == 1 {
+        @put_u16(@vm_result())
+        @nl()
+    }
+}
+
 @bg_run() {
     @sei()
     ram imut $pid: u8 = @getpid()
@@ -559,6 +695,28 @@
 }
 
 # Parse and dispatch one command.
+# Index of the shell command named $cmd, or 0xFF. The names live in flash,
+# NUL separated and terminated by an empty name; a name's position is its case
+# number in the dispatch in @cmd_exec.
+@_cmd_index($cmd: ptr ram u8) -> u8 {
+    flash str $CMD_NAMES = "set\x00if\x00rep\x00ps\x00up\x00cls\x00say\x00pwd\x00cd\x00ls\x00mkd\x00new\x00cat\x00rm\x00cp\x00mv\x00fmt\x00mnt\x00umnt\x00run\x00peek\x00poke\x00sbi\x00cbi\x00slp\x00spi\x00i2c\x00adc\x00kill\x00hex\x00drv\x00io\x00\x00"
+    ram mut $pos: u16 = 0
+    loop 0..64 -> $idx {
+        ? $CMD_NAMES[$pos] == 0 { return 0xFF }
+        ram mut $eq: u8 = 1
+        ram mut $i: u16 = 0
+        loop 0..16 -> $k {
+            ram imut $t: u8 = $CMD_NAMES[$pos + $i]
+            ? $t != *($cmd + $i) { 0 -> $eq }
+            $i + 1 -> $i
+            ? $t == 0 { 16 -> $k }
+        }
+        ? $eq == 1 { return $idx & 0xFF }
+        $pos + $i -> $pos
+    }
+    return 0xFF
+}
+
 @cmd_exec($line: u16) {
     ram ptr u8 $p = $line
     ram mut $redir_idx: u16 = 0xFFFF
@@ -609,17 +767,7 @@
         }
 
         # Resolve or create the file
-        ram mut $parent_loc: u16 = 0
-        ram imut $fn_ptr: u16 = @_resolve_parent($p + $fn, &$parent_loc)
-        ? $parent_loc == 0xFFFF { @eperr() return }
-        ram mut $loc: u16 = @fs_resolve($p + $fn, @_cwd())
-        ? $loc == 0xFFFF {
-            # fs_mknode returns a bare node index; pack it with the parent's
-            # device so a redirect onto a mounted volume writes to that device
-            # (not always dev 0).
-            ram imut $nn: u16 = @fs_mknode(@loc_dev($parent_loc), @loc_node($parent_loc), $fn_ptr, FS_FILE)
-            ? $nn != 0xFFFF { @loc(@loc_dev($parent_loc), $nn) -> $loc }
-        }
+        ram imut $loc: u16 = @_open_file($p + $fn)
         ? $loc == 0xFFFF { @eperr() return }
 
         # For '>' overwrite redirection, truncate file to 0 length
@@ -646,39 +794,49 @@
     ram ptr u8 $cmd = $line
     ? *$cmd == 0 { return }
     ram imut $raw: u16 = @_split($line)
-    ? @_streq($cmd, "set") == 1 { @cmd_set($raw) return }
-    ? @_streq($cmd, "if") == 1 { @cmd_if($raw) return }
-    ? @_streq($cmd, "rep") == 1 { @cmd_repeat($raw) return }
+    ram imut $ci: u8 = @_cmd_index($cmd)
+    # set / if / rep evaluate their own arguments (and may defer `$var`
+    # expansion to each run of a loop body), so they get the raw text.
+    switch $ci {
+        0 -> { @cmd_set($raw) return }    # set
+        1 -> { @cmd_if($raw) return }    # if
+        2 -> { @cmd_repeat($raw) return }    # rep
+    }
     ram mut $arg: u16 = 0
     ? $raw != 0 {
         @_expand($raw, EXPAND)
         EXPAND -> $arg
     }
-    ? @_streq($cmd, "ps") == 1 { @cmd_ps() return }
-    ? @_streq($cmd, "up") == 1 { @cmd_uptime() return }
-    ? @_streq($cmd, "cls") == 1 { @cmd_clear() return }
-    ? @_streq($cmd, "say") == 1 { @cmd_say($arg) return }
-    ? @_streq($cmd, "pwd") == 1 { @cmd_pwd() return }
-    ? @_streq($cmd, "cd") == 1 { @cmd_cd($arg) return }
-    ? @_streq($cmd, "ls") == 1 { @cmd_ls($arg) return }
-    ? @_streq($cmd, "mkd") == 1 { @cmd_mkdir($arg) return }
-    ? @_streq($cmd, "new") == 1 { @cmd_new($arg) return }
-    ? @_streq($cmd, "cat") == 1 { @cmd_cat($arg) return }
-    ? @_streq($cmd, "rm") == 1 { @cmd_rm($arg) return }
-    ? @_streq($cmd, "cp") == 1 { @cmd_cp($arg) return }
-    ? @_streq($cmd, "mv") == 1 { @cmd_mv($arg) return }
-    ? @_streq($cmd, "fmt") == 1 { @cmd_fmt($arg) return }
-    ? @_streq($cmd, "mnt") == 1 { @cmd_mount($arg) return }
-    ? @_streq($cmd, "umnt") == 1 { @cmd_umount($arg) return }
-    ? @_streq($cmd, "run") == 1 { @cmd_run($arg) return }
-    ? @_streq($cmd, "peek") == 1 { @cmd_peek($arg) return }
-    ? @_streq($cmd, "poke") == 1 { @cmd_poke($arg) return }
-    ? @_streq($cmd, "sbi") == 1 { @cmd_sbi($arg) return }
-    ? @_streq($cmd, "cbi") == 1 { @cmd_cbi($arg) return }
-    ? @_streq($cmd, "slp") == 1 { @cmd_slp($arg) return }
-    ? @_streq($cmd, "spi") == 1 { @cmd_spi($arg) return }
-    ? @_streq($cmd, "i2c") == 1 { @cmd_i2c($arg) return }
-    ? @_streq($cmd, "adc") == 1 { @cmd_adc($arg) return }
-    ? @_streq($cmd, "kill") == 1 { @cmd_kill($arg) return }
+    switch $ci {
+        3 -> { @cmd_ps() return }    # ps
+        4 -> { @cmd_uptime() return }    # up
+        5 -> { @cmd_clear() return }    # cls
+        6 -> { @cmd_say($arg) return }    # say
+        7 -> { @cmd_pwd() return }    # pwd
+        8 -> { @cmd_cd($arg) return }    # cd
+        9 -> { @cmd_ls($arg) return }    # ls
+        10 -> { @cmd_mkdir($arg) return }    # mkd
+        11 -> { @cmd_new($arg) return }    # new
+        12 -> { @cmd_cat($arg) return }    # cat
+        13 -> { @cmd_rm($arg) return }    # rm
+        14 -> { @cmd_cp($arg) return }    # cp
+        15 -> { @cmd_mv($arg) return }    # mv
+        16 -> { @cmd_fmt($arg) return }    # fmt
+        17 -> { @cmd_mount($arg) return }    # mnt
+        18 -> { @cmd_umount($arg) return }    # umnt
+        19 -> { @cmd_run($arg) return }    # run
+        20 -> { @cmd_peek($arg) return }    # peek
+        21 -> { @cmd_poke($arg) return }    # poke
+        22 -> { @cmd_sbi($arg) return }    # sbi
+        23 -> { @cmd_cbi($arg) return }    # cbi
+        24 -> { @cmd_slp($arg) return }    # slp
+        25 -> { @cmd_spi($arg) return }    # spi
+        26 -> { @cmd_i2c($arg) return }    # i2c
+        27 -> { @cmd_adc($arg) return }    # adc
+        28 -> { @cmd_kill($arg) return }    # kill
+        29 -> { @cmd_hex($arg) return }    # hex
+        30 -> { @cmd_drv($arg) return }    # drv
+        31 -> { @cmd_io($arg) return }    # io
+    }
     @eperr()
 }

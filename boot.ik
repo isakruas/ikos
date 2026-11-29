@@ -24,6 +24,7 @@ import std/spi
 import std/twi
 import std/adc
 import std/wdt
+import std/crc
 import config
 import kernel/memory
 import arch/cpu
@@ -35,6 +36,7 @@ import kernel/syscall
 import fs/block
 import fs/mount
 import fs/treefs
+import kernel/driver
 import shell/script
 import shell/commands
 import shell/shell
