@@ -15,52 +15,42 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Block-storage layer. A filesystem addresses bytes within a device; the device
-# id selects the backend:
-#   0  on-chip EEPROM (the root filesystem, uses the whole 1 KB)
-#   2  external I2C EEPROM (24Cxx) at 0x50  (validated on real hardware)
+# Block layer: the filesystem reads and writes bytes of a blk-class device
+# (a 24Cxx on the TWI bus, the on-chip EEPROM) through the device registry.
+# Failures are recorded per process by the driver (kernel/dev.ik) and reported
+# by the shell after the command; a failed device answers 0xFF for the rest of
+# the command.
 
-const DEV_ROOT: u8  = 0
-const DEV_I2C:  u8  = 2
-const PART_SIZE: u16 = 0x400
-const I2C_ADDR:  u8  = 0x50
-
-@_i2c_start_addr($addr: u16) {
-    @twi_init(72)
-    @twi_start()
-    @twi_write(I2C_ADDR * 2)
-    @twi_write(($addr / 256) & 0xFF)
-    @twi_write($addr & 0xFF)
-}
-@_i2c_read($addr: u16) -> u8 {
-    @_i2c_start_addr($addr)
-    @twi_start()
-    @twi_write(I2C_ADDR * 2 + 1)
-    ram imut $v: u8 = @twi_read_nack()
-    @twi_stop()
-    return $v
-}
-@_i2c_write($addr: u16, $val: u8) {
-    @_i2c_start_addr($addr)
-    @twi_write($val)
-    @twi_stop()
+# The filesystem calls the block drivers directly rather than through
+# @dev_op: a disk read can happen inside a device operation (an extension's
+# image is read from the boot disk), and a direct call keeps that nesting
+# shallow on the process stack. Only the built-in block drivers carry
+# filesystems.
+@_blk_sla($dev: u8) -> u8 {
+    ? $dev == BOOTDEV { return $boot_sla }
+    return $dev_addr[$dev]
 }
 
 @blk_read($dev: u8, $addr: u16) -> u8 {
-    switch $dev {
-        DEV_I2C -> { return @_i2c_read($addr) }
-        * -> {
-            ram imut $base: u16 = $dev
-            return @eeprom_read(($base * PART_SIZE) + $addr)
-        }
-    }
+    $dev -> $dev_cur
+    ? @_dev_failed($dev) == 1 { return 0xFF }
+    ? @fs_slotted($dev) == 1 { return @at24_op(@_blk_sla($dev), DOP_RD, $addr, 0) & 0xFF }
+    return @ee_op(DOP_RD, $addr, 0) & 0xFF
 }
+
 @blk_write($dev: u8, $addr: u16, $val: u8) {
-    switch $dev {
-        DEV_I2C -> { @_i2c_write($addr, $val) }
-        * -> {
-            ram imut $base: u16 = $dev
-            @eeprom_write(($base * PART_SIZE) + $addr, $val)
-        }
+    $dev -> $dev_cur
+    ? @_dev_failed($dev) == 1 { return }
+    ? @fs_slotted($dev) == 1 {
+        @at24_op(@_blk_sla($dev), DOP_WR, $addr, $val)
+        return
     }
+    @ee_op(DOP_WR, $addr, $val)
+}
+
+# Volumes on a 24Cxx use the slotted layout (64 nodes, 256-byte files); the
+# on-chip EEPROM uses the clustered layout (fs/treefs.ik).
+@fs_slotted($dev: u8) -> u8 {
+    ? @dev_driver($dev) == D_AT24 { return 1 }
+    return 0
 }

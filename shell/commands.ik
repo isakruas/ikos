@@ -42,6 +42,14 @@
     return 0
 }
 
+# Value of the hex digit $c, or 16 if it is not one.
+@_hexdig($c: u8) -> u8 {
+    ? $c >= 48 { ? $c <= 57 { return $c - 48 } }
+    ram imut $cl: u8 = $c | 32
+    ? $cl >= 97 { ? $cl <= 102 { return $cl - 87 } }
+    return 16
+}
+
 @_hex16($p: ptr ram u8) -> u16 {
     ram mut $v: u16 = 0
     ram mut $i: u16 = 0
@@ -49,11 +57,7 @@
         ? *($p + 1) == 120 { 2 -> $i }
     }
     loop * {
-        ram imut $c: u8 = *($p + $i)
-        ram mut $d: u8 = 16
-        ? $c >= 48 { ? $c <= 57 { $c - 48 -> $d } }
-        ram imut $cl: u8 = $c | 32
-        ? $cl >= 97 { ? $cl <= 102 { $cl - 87 -> $d } }
+        ram imut $d: u8 = @_hexdig(*($p + $i))
         ? $d == 16 { return $v }
         $v * 16 + $d -> $v
         $i + 1 -> $i
@@ -77,30 +81,7 @@
     return *$cw
 }
 
-# Append a NUL-terminated string to file $node on the root device, byte by byte.
-@_append_str($node: u16, $s: str ram) {
-    ram ptr u8 $p = $s
-    ram mut $i: u16 = 0
-    loop * {
-        ram imut $c: u8 = *($p + $i)
-        ? $c == 0 { return }
-        @fs_append_byte(DEV_ROOT, $node, $c)
-        $i + 1 -> $i
-    }
-}
-
-# Create the /init boot script with a default line if it is missing. The shell
-# runs /init at every start, so editing it on the EEPROM customises the startup
-# output and can run any commands. Each line is run through the script runner.
-@_seed_init() {
-    ? @fs_resolve("init", 0) != 0xFFFF { return }
-    ram imut $n: u16 = @fs_mknode(DEV_ROOT, 0, "init", FS_FILE)
-    ? $n == 0xFFFF { return }
-    #@_append_str($n, "say ls cd pwd cat mkd new rm cp mv run fmt mnt umnt\n")
-    #@_append_str($n, "say ps say peek poke kill spi i2c adc set if rep up cls\n")
-}
-
-@cmd_ps() {
+@cmd_ps($arg: u16) {
     ram ptr u8 $st = PROC_STATE
     loop 0..NPROC -> $i {
         ram imut $s: u8 = *($st + $i)
@@ -112,18 +93,20 @@
             ? $s == ST_RUNNING { 88 -> $c }
             ? $s == ST_SLEEPING { 83 -> $c }
             @putc($c)
+            @putc(32)
+            @put_u16(@stk_free($i & 0xFF))
             @nl()
         }
     }
 }
 
-@cmd_uptime() {
-    @puts("T: ")
+@cmd_uptime($arg: u16) {
+    @putm(MSG_T)
     @put_u16(@uptime())
     @nl()
 }
 
-@cmd_clear() { @puts("\x1b[2J\x1b[H") }
+@cmd_clear($arg: u16) { @putm(MSG_CLS) }
 
 @cmd_say($arg: u16) {
     ? $arg != 0 {
@@ -141,20 +124,44 @@
     }
 }
 
-@_pwd($loc: u16) {
+# Path components are walked upwards with parent pointers, stepping from the
+# root of a mounted volume to its mountpoint; no recursion.
+# Next location up the displayed path from $loc, or 0xFFFF at the root.
+@_pwd_up($loc: u16) -> u16 {
     ram imut $dev: u8 = @loc_dev($loc)
     ram imut $node: u16 = @loc_node($loc)
     ? $node == 0 {
-        ? $dev == 0 { return }
-        ram imut $mp: u16 = @mount_mp_of($dev)
-        ? $mp != 0xFFFF { @_pwd($mp) }
-        return
+        ? $dev == 0 { return 0xFFFF }
+        return @mount_mp_of($dev)
     }
-    @_pwd(@loc($dev, @fs_parent($dev, $node)))
-    @putc(47)
-    @_pname($dev, $node)
+    return @loc($dev, @fs_parent($dev, $node))
 }
-@cmd_pwd() {
+# The $k-th named component above $loc (1 = the nearest), 0xFFFF if none.
+@_pwd_nth($loc: u16, $k: u16) -> u16 {
+    ram mut $x: u16 = $loc
+    ram mut $n: u16 = 0
+    loop 0..64 -> $guard {
+        ? $x == 0xFFFF { return 0xFFFF }
+        ? @loc_node($x) != 0 {
+            $n + 1 -> $n
+            ? $n == $k { return $x }
+        }
+        @_pwd_up($x) -> $x
+    }
+    return 0xFFFF
+}
+@_pwd($loc: u16) {
+    ram mut $depth: u16 = 0
+    loop 1..65 -> $k {
+        ? @_pwd_nth($loc, $k) == 0xFFFF { 65 -> $k } : { $k -> $depth }
+    }
+    loop 0..$depth -> $i {
+        ram imut $x: u16 = @_pwd_nth($loc, $depth - $i)
+        @putc(47)
+        @_pname(@loc_dev($x), @loc_node($x))
+    }
+}
+@cmd_pwd($arg: u16) {
     ? @_cwd() == 0 { @putc(47) } : { @_pwd(@_cwd()) }
     @nl()
 }
@@ -200,6 +207,25 @@
     return $path + $fn_offset
 }
 
+# Resolve $path to a file, creating it in its parent directory if it does not
+# exist. Returns the packed location, or 0xFFFF if the parent is missing, the
+# volume is full, or $path names a directory.
+@_open_file($path: u16) -> u16 {
+    ram mut $parent_loc: u16 = 0
+    ram imut $fn_ptr: u16 = @_resolve_parent($path, &$parent_loc)
+    ? $parent_loc == 0xFFFF { return 0xFFFF }
+    ram mut $loc: u16 = @fs_resolve($path, @_cwd())
+    ? $loc == 0xFFFF {
+        # fs_mknode returns a bare node index; pack it with the parent's
+        # device so a file on a mounted volume lives on that device.
+        ram imut $nn: u16 = @fs_mknode(@loc_dev($parent_loc), @loc_node($parent_loc), $fn_ptr, FS_FILE)
+        ? $nn == 0xFFFF { return 0xFFFF }
+        return @loc(@loc_dev($parent_loc), $nn)
+    }
+    ? @fs_type(@loc_dev($loc), @loc_node($loc)) != FS_FILE { return 0xFFFF }
+    return $loc
+}
+
 @_mkdir_new($arg: u16, $type: u8) {
     ? $arg == 0 { @eperr() return }
     ram mut $parent_loc: u16 = 0
@@ -225,17 +251,27 @@
 # Delete $node and its whole subtree (depth-first): children first, so each dir
 # is empty by the time @fs_delete reaches it. fs_delete only marks nodes FS_FREE
 # (no index shifting), so the scan stays valid while we recurse.
-@_rm_tree($dev: u8, $node: u16, $depth: u16) {
-    # Bound recursion to the same 14-level limit @_tree uses, so a deep tree
-    # cannot overflow the small (288 B) shell stack -- especially since the
-    # timer ISR may nest its frame on top mid-recursion.
-    ? $depth < 14 {
-        ram imut $nnodes: u16 = @fs_nnodes($dev)
-        loop 0..$nnodes -> $i {
-            ? @fs_is_child($dev, $i, $node) == 1 { @_rm_tree($dev, $i, $depth + 1) }
-        }
+# First child of ($dev, $dir) by node index, or 0xFFFF. Does not cross mounts.
+@_first_child($dev: u8, $dir: u16) -> u16 {
+    loop 0..@fs_nnodes($dev) -> $i {
+        ? @fs_is_child($dev, $i, $dir) == 1 { return $i }
     }
-    @fs_delete($dev, $node)
+    return 0xFFFF
+}
+
+# Delete $node and its whole subtree, iteratively: each pass walks down to a
+# node without children and deletes it, so a directory is always empty by the
+# time it is deleted. Runs in constant stack regardless of depth.
+@_rm_tree($dev: u8, $node: u16) {
+    loop 0..(@fs_nnodes($dev) + 1) -> $pass {
+        ram mut $x: u16 = $node
+        loop 0..64 -> $d {
+            ram imut $c: u16 = @_first_child($dev, $x)
+            ? $c == 0xFFFF { 64 -> $d } : { $c -> $x }
+        }
+        @fs_delete($dev, $x)
+        ? $x == $node { return }
+    }
 }
 
 @cmd_rm($arg: u16) {
@@ -255,7 +291,7 @@
             ram imut $dv: u8 = @loc_dev($d)
             ram imut $dn: u16 = @loc_node($d)
             loop 0..@fs_nnodes($dv) -> $i {
-                ? @fs_is_child($dv, $i, $dn) == 1 { @_rm_tree($dv, $i, 1) }
+                ? @fs_is_child($dv, $i, $dn) == 1 { @_rm_tree($dv, $i) }
             }
             return
         }
@@ -263,7 +299,7 @@
     ram imut $loc: u16 = @fs_resolve($arg, @_cwd())
     ? $loc == 0xFFFF { @eperr() return }
     ? @loc_node($loc) == 0 { @eperr() return }
-    @_rm_tree(@loc_dev($loc), @loc_node($loc), 0)
+    @_rm_tree(@loc_dev($loc), @loc_node($loc))
 }
 
 # Copy file ($sd:$sn) into directory ($dd:$dn), keeping its name. Crosses devices
@@ -335,52 +371,99 @@
     }
 }
 
-# Print one node and its subtree. The prefix columns are drawn from the per-depth
-# "last child" flags: an ancestor that was a last child gets blank space, others
-# get a continuing vertical bar.
-@_tree($dev: u8, $n: u16, $depth: u16, $is_last: u8) {
-    ? $depth > 0 {
-        ram ptr u8 $tl = TREE_LAST
-        loop 1..$depth -> $a {
-            ? *($tl + $a) == 1 { @puts("    ") } : { @puts("|   ") }
-        }
-        ? $is_last == 1 { @puts("`-- ") } : { @puts("|-- ") }
-        $is_last -> *($tl + $depth)
+# `ls` tree walk, iterative (constant stack). Locations are packed
+# (device, node). A mountpoint is listed with the children of the mounted
+# volume's root. Siblings are visited in node-index order; per-depth
+# "last child" flags in TREE_LAST pick the connector columns.
+
+# The location whose children are listed under $loc: the mounted root for a
+# mountpoint, else $loc itself.
+@_tw_cont($loc: u16) -> u16 {
+    ram imut $m: u8 = @mount_at($loc)
+    ? $m != 0xFF { return @loc($m, 0) }
+    return $loc
+}
+# First listed child of $loc, or 0xFFFF.
+@_tw_first($loc: u16) -> u16 {
+    ram imut $c: u16 = @_tw_cont($loc)
+    ram imut $dev: u8 = @loc_dev($c)
+    ram imut $k: u16 = @_first_child($dev, @loc_node($c))
+    ? $k == 0xFFFF { return 0xFFFF }
+    return @loc($dev, $k)
+}
+# Next sibling of $loc (same device, same parent, higher index), or 0xFFFF.
+@_tw_next($loc: u16) -> u16 {
+    ram imut $dev: u8 = @loc_dev($loc)
+    ram imut $node: u16 = @loc_node($loc)
+    ram imut $par: u16 = @fs_parent($dev, $node)
+    loop ($node + 1)..@fs_nnodes($dev) -> $i {
+        ? @fs_is_child($dev, $i, $par) == 1 { return @loc($dev, $i) }
     }
-    @_pname($dev, $n)
-    ? @fs_type($dev, $n) == FS_DIR { @putc(47) }
+    return 0xFFFF
+}
+
+@_tw_line($loc: u16, $depth: u16, $last: u8, $more: u8) {
+    ram ptr u8 $tl = TREE_LAST
+    ? $depth > 0 {
+        loop 1..$depth -> $a {
+            ? *($tl + $a) == 1 { @putm(MSG_SP4) } : { @putm(MSG_BAR) }
+        }
+        ? $last == 1 { @putm(MSG_LAST) } : { @putm(MSG_MID) }
+        $last -> *($tl + $depth)
+    }
+    ram imut $dev: u8 = @loc_dev($loc)
+    ram imut $node: u16 = @loc_node($loc)
+    @_pname($dev, $node)
+    ? @fs_type($dev, $node) == FS_DIR { @putc(47) }
+    ? $more == 1 { @putm(MSG_MORE) }
     @nl()
-    ? $depth < 13 {
-        ram imut $m: u8 = @mount_at(@loc($dev, $n))
-        ? $m != 0xFF {
-            @_tree_kids($m, 0, $depth + 1)
-        } : {
-            ? @fs_type($dev, $n) == FS_DIR {
-                @_tree_kids($dev, $n, $depth + 1)
+}
+
+@_tree($root: u16) {
+    ram imut $rc: u16 = @_tw_cont($root)
+    ram mut $x: u16 = @_tw_first($root)
+    ram mut $more: u8 = 0
+    ? $x != 0xFFFF { 1 -> $more }
+    @_tw_line($root, 0, 1, 0)
+    ram mut $depth: u16 = 1
+    loop 0..300 -> $guard {
+        ? $x == 0xFFFF { 300 -> $guard } : {
+            ram mut $last: u8 = 0
+            ? @_tw_next($x) == 0xFFFF { 1 -> $last }
+            ram imut $child: u16 = @_tw_first($x)
+            ram mut $deeper: u8 = 0
+            ? $child != 0xFFFF { 1 -> $deeper }
+            ram mut $elide: u8 = 0
+            ? $depth >= 13 { $deeper -> $elide  0 -> $deeper }
+            @_tw_line($x, $depth, $last, $elide)
+            ? $deeper == 1 {
+                $child -> $x
+                $depth + 1 -> $depth
+            } : {
+                # Advance to the next sibling, climbing while there is none.
+                loop 0..64 -> $up {
+                    ram imut $s: u16 = @_tw_next($x)
+                    ? $s != 0xFFFF {
+                        $s -> $x
+                        64 -> $up
+                    } : {
+                        ram imut $dev: u8 = @loc_dev($x)
+                        ram imut $p: u16 = @loc($dev, @fs_parent($dev, @loc_node($x)))
+                        ? $p == $rc {
+                            0xFFFF -> $x
+                            64 -> $up
+                        } : {
+                            # A mounted volume's root is shown as its mountpoint.
+                            ? @loc_node($p) == 0 { @mount_mp_of($dev) -> $x } : { $p -> $x }
+                            $depth - 1 -> $depth
+                        }
+                    }
+                }
             }
         }
     }
 }
-# Recurse over a directory's children, tagging the highest-indexed one as last.
-@_tree_kids($dev: u8, $parent: u16, $depth: u16) {
-    ram mut $last: u16 = 0
-    ram mut $any: u8 = 0
-    ram imut $nnodes: u16 = @fs_nnodes($dev)
-    loop 0..$nnodes -> $i {
-        ? @fs_is_child($dev, $i, $parent) == 1 {
-            $i -> $last
-            1 -> $any
-        }
-    }
-    ? $any == 0 { return }
-    loop 0..$nnodes -> $j {
-        ? @fs_is_child($dev, $j, $parent) == 1 {
-            ram mut $il: u8 = 0
-            ? $j == $last { 1 -> $il }
-            @_tree($dev, $j, $depth, $il)
-        }
-    }
-}
+
 # ls [path]   list a directory and everything under it.
 @cmd_ls($arg: u16) {
     ram mut $loc: u16 = @_cwd()
@@ -388,34 +471,48 @@
         @fs_resolve($arg, @_cwd()) -> $loc
         ? $loc == 0xFFFF { @eperr() return }
     }
-    @_tree(@loc_dev($loc), @loc_node($loc), 0, 1)
+    @_tree($loc)
 }
 
-# fmt [dev]   wipe a filesystem and re-create an empty root. No argument formats
-# the internal EEPROM (DEV_ROOT); `fmt 1`/`fmt 2` format another on-chip or the
-# external I2C volume. Use it to clear stale data from the (non-volatile) storage.
+# Block device named by the argument at $p, or NODEV (after printing "?").
+@_blkdev($p: u16) -> u8 {
+    ? $p == 0 { @eperr() return NODEV }
+    ram ptr u8 $n = $p
+    ram imut $d: u8 = @dev_find($n)
+    ? $d == NODEV { @eperr() return NODEV }
+    ? @dev_class($d) != C_BLK { @eperr() return NODEV }
+    return $d
+}
+
+# fmt <dev>   wipe the filesystem on block device <dev> and create an empty
+# root. Formatting the root device also resets the working directory.
 @cmd_fmt($arg: u16) {
-    ram mut $dev: u8 = DEV_ROOT
-    ? $arg != 0 { @atoi($arg) & 0xFF -> $dev }
+    ram imut $dev: u8 = @_blkdev($arg)
+    ? $dev == NODEV { return }
     @fs_format($dev)
-    ? $dev == DEV_ROOT {
+    ? $dev == 0 {
         ram ptr u16 $cw = CWD_LOC
         0 -> *$cw
-        @_seed_init()
     }
 }
 
-# mnt <dev> <path>   redirect directory <path> to device <dev> (formats if blank)
+# mnt <dev> <path>   show the filesystem of block device <dev> at directory
+# <path> (formatting it if it holds none).
 @cmd_mount($arg: u16) {
     ? $arg == 0 { @eperr() return }
     ram imut $pa: u16 = @_split($arg)
     ? $pa == 0 { @eperr() return }
-    ram ptr u8 $dp = $arg
-    ram imut $dev: u8 = @atoi($dp) & 0xFF
+    ram imut $dev: u8 = @_blkdev($arg)
+    ? $dev == NODEV { return }
+    ? $dev == 0 { @eperr() return }
     ram imut $loc: u16 = @fs_resolve($pa, @_cwd())
     ? $loc == 0xFFFF { @eperr() return }
     ? @fs_type(@loc_dev($loc), @loc_node($loc)) != FS_DIR { @eperr() return }
-    ? @fs_blank($dev) == 1 { @fs_format($dev) }
+    ? @fs_blank($dev) == 1 {
+        ? @dev_err() != 0 { return }
+        @fs_format($dev)
+    }
+    ? @dev_err() != 0 { return }
     ? @mount_add($loc, $dev) == 0 { @eperr() }
 }
 @cmd_umount($arg: u16) {
@@ -428,6 +525,9 @@
 # Run a file as a script: one command per line.
 @cmd_run($arg: u16) {
     ? $arg == 0 { @eperr() return }
+    # Scripts may run scripts; each level costs stack. Refuse a level the
+    # calling process has no room for.
+    ? @stk_deep() == 1 { @eperr() return }
     # a trailing " &" runs the script as a background process
     ram imut $rest: u16 = @_split($arg)
     ram mut $bg: u8 = 0
@@ -488,22 +588,6 @@
     ($val & 0xFF) -> *$m
 }
 
-# sbi/cbi <addr> <bit>   set or clear a single bit of the byte at <addr> via
-# read-modify-write, so the other 7 bits are preserved (e.g. drive one GPIO pin
-# without disturbing the rest of the port). <addr> is hex, <bit> is 0..7.
-@_setclr($arg: u16, $set: u8) {
-    ram imut $barg: u16 = @_split($arg)
-    ? $barg == 0 { @eperr() return }
-    ram imut $addr: u16 = @_hex16($arg)
-    ram imut $bit: u16 = @_hex16($barg)
-    ram mut $mask: u8 = 1
-    loop 0..$bit -> $i { $mask * 2 -> $mask }
-    ram ptr u8 $m = $addr
-    ? $set == 1 { *$m | $mask -> *$m } : { *$m & ~$mask -> *$m }
-}
-@cmd_sbi($arg: u16) { @_setclr($arg, 1) }
-@cmd_cbi($arg: u16) { @_setclr($arg, 0) }
-
 # slp <ticks>   sleep this (shell) process for <ticks> timer ticks, yielding the
 # CPU to other processes meanwhile.
 @cmd_slp($arg: u16) {
@@ -519,6 +603,142 @@
 
 # Background job: run the script at BG_FILE + pid*2 line by line, yielding between
 # commands so the shell stays responsive.
+# hex <file> <hh hh ...>   append bytes given as hex pairs to <file> (created if
+# missing). Spaces between pairs are optional. Used to install binary files
+# such as driver images over the serial console.
+@cmd_hex($arg: u16) {
+    ? $arg == 0 { @eperr() return }
+    ram imut $data: u16 = @_split($arg)
+    ? $data == 0 { @eperr() return }
+    # Validate the whole payload before creating or touching the file.
+    ram ptr u8 $d = $data
+    ram mut $n: u16 = 0
+    ram mut $i: u16 = 0
+    loop 0..64 -> $k {
+        ram imut $c: u8 = *($d + $i)
+        ? $c == 0 { 64 -> $k } : {
+            ? $c == 32 { $i + 1 -> $i } : {
+                ? @_hexdig($c) == 16 { @eperr() return }
+                ? @_hexdig(*($d + $i + 1)) == 16 { @eperr() return }
+                $i + 2 -> $i
+                $n + 1 -> $n
+            }
+        }
+    }
+    ? $n == 0 { @eperr() return }
+    ram imut $loc: u16 = @_open_file($arg)
+    ? $loc == 0xFFFF { @eperr() return }
+    ram imut $dev: u8 = @loc_dev($loc)
+    ram imut $node: u16 = @loc_node($loc)
+    0 -> $i
+    loop 0..$n -> $k {
+        loop 0..64 -> $q {
+            ? *($d + $i) == 32 { $i + 1 -> $i } : { 64 -> $q }
+        }
+        ram imut $hi: u8 = @_hexdig(*($d + $i))
+        ram imut $lo: u8 = @_hexdig(*($d + $i + 1))
+        @fs_append_byte($dev, $node, ($hi * 16) + $lo)
+        $i + 2 -> $i
+    }
+}
+
+# Number argument: "0x.." hex, otherwise decimal arithmetic as in `set`.
+@_num($p: u16) -> u16 {
+    ? $p == 0 { return 0 }
+    ram ptr u8 $c = $p
+    ? *$c == 48 { ? *($c + 1) == 120 { return @_hex16($c) } }
+    return @_eval($p)
+}
+
+@_drv_fault($rc: u8) {
+    @putc(33)
+    @put_u16($rc)
+    @nl()
+}
+
+# drv   the built-in drivers and the extension images on the boot disk.
+@cmd_drv($arg: u16) { @drv_index() }
+
+# io <dev> <op> [a] [b]   run operation <op> of device <dev>: init, rd, wr,
+# ctl, lock or unlock (the first letter is enough). [a] and [b] are numbers
+# ("0x.." hex, else decimal arithmetic as in `set`). A value the operation
+# returns is printed, signed for devices whose driver says so.
+@cmd_io($arg: u16) {
+    ram imut $v: u16 = @_io_run($arg)
+    ? $io_dev == NODEV { return }
+    ? @dev_has_result() == 0 { return }
+    ? @dev_signed($io_dev) == 1 {
+        ? $v >= 0x8000 {
+            @putc(45)
+            @put_u16(0 - $v)
+            @nl()
+            return
+        }
+    }
+    @put_u16($v)
+    @nl()
+}
+
+# Parse and run an `io` argument line. Returns the value; $io_dev is NODEV
+# after an error (already printed).
+ram mut $io_dev: u8 = NODEV
+@_io_run($arg: u16) -> u16 {
+    NODEV -> $io_dev
+    ? $arg == 0 { @eperr() return 0 }
+    ram imut $opp: u16 = @_split($arg)
+    ? $opp == 0 { @eperr() return 0 }
+    ram imut $ap: u16 = @_split($opp)
+    ram mut $bp: u16 = 0
+    ? $ap != 0 { @_split($ap) -> $bp }
+    ram ptr u8 $o = $opp
+    ram mut $op: u8 = 0xFF
+    switch *$o {
+        105 -> { DOP_INIT -> $op }     # i
+        114 -> { DOP_RD -> $op }       # r
+        119 -> { DOP_WR -> $op }       # w
+        99  -> { DOP_CTL -> $op }      # c
+        108 -> { DOP_LOCK -> $op }     # l
+        117 -> { DOP_UNLOCK -> $op }   # u
+    }
+    ? $op == 0xFF { @eperr() return 0 }
+    ram ptr u8 $n = $arg
+    ram imut $d: u8 = @dev_find($n)
+    ? $d == NODEV { @eperr() return 0 }
+    ram imut $a: u16 = @_num($ap)
+    ram imut $b: u16 = @_num($bp)
+    @dev_clear()
+    ram imut $v: u16 = @dev_op($d, $op, $a, $b)
+    ram imut $e: u8 = @dev_err()
+    ? $e != 0 {
+        @_drv_fault($e)
+        @dev_clear()
+        return 0
+    }
+    $d -> $io_dev
+    return $v
+}
+
+# Report a device failure left by the command just run as "!io <dev> <code>".
+@cmd_report() {
+    ram imut $e: u8 = @dev_err()
+    ? $e != 0 {
+        @putm(MSG_IO)
+        ram imut $d: u8 = @dev_errdev()
+        ? $d == BOOTDEV { @putc(63) } : { @dev_putname($d) }
+        @putc(32)
+        @put_u16($e)
+        @nl()
+        @dev_clear()
+    }
+}
+
+# Run one top-level command line, then report a device failure it caused.
+@cmd_line($line: u16) {
+    @dev_clear()
+    @cmd_exec($line)
+    @cmd_report()
+}
+
 @bg_run() {
     @sei()
     ram imut $pid: u8 = @getpid()
@@ -535,7 +755,7 @@
         ? $k >= $len {
             ? $j > 0 {
                 0 -> *($sb + $j)
-                @cmd_exec($sb)
+                @cmd_line($sb)
             }
             @sys_exit()
         }
@@ -545,7 +765,7 @@
         ram imut $c: u8 = @fs_data_byte(@loc_dev($loc2), @loc_node($loc2), $k)
         ? $c == 10 {
             0 -> *($sb + $j)
-            @cmd_exec($sb)
+            @cmd_line($sb)
             0 -> $j
             @sys_yield()
         } : {
@@ -558,7 +778,6 @@
     }
 }
 
-# Parse and dispatch one command.
 @cmd_exec($line: u16) {
     ram ptr u8 $p = $line
     ram mut $redir_idx: u16 = 0xFFFF
@@ -608,18 +827,21 @@
             }
         }
 
-        # Resolve or create the file
-        ram mut $parent_loc: u16 = 0
-        ram imut $fn_ptr: u16 = @_resolve_parent($p + $fn, &$parent_loc)
-        ? $parent_loc == 0xFFFF { @eperr() return }
-        ram mut $loc: u16 = @fs_resolve($p + $fn, @_cwd())
-        ? $loc == 0xFFFF {
-            # fs_mknode returns a bare node index; pack it with the parent's
-            # device so a redirect onto a mounted volume writes to that device
-            # (not always dev 0).
-            ram imut $nn: u16 = @fs_mknode(@loc_dev($parent_loc), @loc_node($parent_loc), $fn_ptr, FS_FILE)
-            ? $nn != 0xFFFF { @loc(@loc_dev($parent_loc), $nn) -> $loc }
+        ram ptr u8 $rm = REDIRECT_MODE
+        ram ptr u8 $rd = REDIRECT_DEV
+        # `>@dev`: output goes to a device (written byte by byte with wr)
+        ? *($p + $fn) == 64 {
+            ram imut $tgt: u8 = @dev_find($p + $fn + 1)
+            ? $tgt == NODEV { @eperr() return }
+            3 -> *$rm
+            $tgt -> *$rd
+            @_cmd_dispatch($line)
+            0 -> *$rm
+            return
         }
+
+        # Resolve or create the file
+        ram imut $loc: u16 = @_open_file($p + $fn)
         ? $loc == 0xFFFF { @eperr() return }
 
         # For '>' overwrite redirection, truncate file to 0 length
@@ -628,57 +850,73 @@
         }
 
         # Set redirection globals
-        ram ptr u8 $rm = REDIRECT_MODE
-        ram ptr u8 $rd = REDIRECT_DEV
         ram ptr u16 $rn = REDIRECT_NODE
         $redir_mode -> *$rm
         @loc_dev($loc) -> *$rd
         @loc_node($loc) -> *$rn
 
         # Run command with output redirected
-        @cmd_exec($line)
+        @_cmd_dispatch($line)
 
         # Reset redirection mode
         0 -> *$rm
         return
     }
 
+    @_cmd_dispatch($line)
+}
+
+# Run one command (redirection already applied). Kept out of @cmd_exec so a
+# redirected command does not stack a second copy of @cmd_exec's frame.
+@_cmd_dispatch($line: u16) {
     ram ptr u8 $cmd = $line
     ? *$cmd == 0 { return }
     ram imut $raw: u16 = @_split($line)
-    ? @_streq($cmd, "set") == 1 { @cmd_set($raw) return }
-    ? @_streq($cmd, "if") == 1 { @cmd_if($raw) return }
-    ? @_streq($cmd, "rep") == 1 { @cmd_repeat($raw) return }
-    ram mut $arg: u16 = 0
-    ? $raw != 0 {
-        @_expand($raw, EXPAND)
-        EXPAND -> $arg
+    ram imut $ci: u8 = @nt_find(NT_CMD, $cmd)
+    ? $ci == 0xFF { @eperr() return }
+    # Commands are called through a function pointer, so each keeps its own
+    # stack frame instead of being merged into this one.
+    ram mut $f: fn(u16) = &@cmd_set
+    ram mut $arg: u16 = $raw
+    # set / if / rep evaluate their own arguments (and may defer `$var`
+    # expansion to each run of a loop body), so they get the raw text.
+    ? $ci >= 3 {
+        0 -> $arg
+        ? $raw != 0 {
+            @_expand($raw, EXPAND)
+            EXPAND -> $arg
+        }
     }
-    ? @_streq($cmd, "ps") == 1 { @cmd_ps() return }
-    ? @_streq($cmd, "up") == 1 { @cmd_uptime() return }
-    ? @_streq($cmd, "cls") == 1 { @cmd_clear() return }
-    ? @_streq($cmd, "say") == 1 { @cmd_say($arg) return }
-    ? @_streq($cmd, "pwd") == 1 { @cmd_pwd() return }
-    ? @_streq($cmd, "cd") == 1 { @cmd_cd($arg) return }
-    ? @_streq($cmd, "ls") == 1 { @cmd_ls($arg) return }
-    ? @_streq($cmd, "mkd") == 1 { @cmd_mkdir($arg) return }
-    ? @_streq($cmd, "new") == 1 { @cmd_new($arg) return }
-    ? @_streq($cmd, "cat") == 1 { @cmd_cat($arg) return }
-    ? @_streq($cmd, "rm") == 1 { @cmd_rm($arg) return }
-    ? @_streq($cmd, "cp") == 1 { @cmd_cp($arg) return }
-    ? @_streq($cmd, "mv") == 1 { @cmd_mv($arg) return }
-    ? @_streq($cmd, "fmt") == 1 { @cmd_fmt($arg) return }
-    ? @_streq($cmd, "mnt") == 1 { @cmd_mount($arg) return }
-    ? @_streq($cmd, "umnt") == 1 { @cmd_umount($arg) return }
-    ? @_streq($cmd, "run") == 1 { @cmd_run($arg) return }
-    ? @_streq($cmd, "peek") == 1 { @cmd_peek($arg) return }
-    ? @_streq($cmd, "poke") == 1 { @cmd_poke($arg) return }
-    ? @_streq($cmd, "sbi") == 1 { @cmd_sbi($arg) return }
-    ? @_streq($cmd, "cbi") == 1 { @cmd_cbi($arg) return }
-    ? @_streq($cmd, "slp") == 1 { @cmd_slp($arg) return }
-    ? @_streq($cmd, "spi") == 1 { @cmd_spi($arg) return }
-    ? @_streq($cmd, "i2c") == 1 { @cmd_i2c($arg) return }
-    ? @_streq($cmd, "adc") == 1 { @cmd_adc($arg) return }
-    ? @_streq($cmd, "kill") == 1 { @cmd_kill($arg) return }
-    @eperr()
+    switch $ci {
+        1 -> { &@cmd_if -> $f }
+        2 -> { &@cmd_repeat -> $f }
+        3 -> { &@cmd_ps -> $f }
+        4 -> { &@cmd_uptime -> $f }
+        5 -> { &@cmd_clear -> $f }
+        6 -> { &@cmd_say -> $f }
+        7 -> { &@cmd_pwd -> $f }
+        8 -> { &@cmd_cd -> $f }
+        9 -> { &@cmd_ls -> $f }
+        10 -> { &@cmd_mkdir -> $f }
+        11 -> { &@cmd_new -> $f }
+        12 -> { &@cmd_cat -> $f }
+        13 -> { &@cmd_rm -> $f }
+        14 -> { &@cmd_cp -> $f }
+        15 -> { &@cmd_mv -> $f }
+        16 -> { &@cmd_fmt -> $f }
+        17 -> { &@cmd_mount -> $f }
+        18 -> { &@cmd_umount -> $f }
+        19 -> { &@cmd_run -> $f }
+        20 -> { &@cmd_peek -> $f }
+        21 -> { &@cmd_poke -> $f }
+        22 -> { &@cmd_slp -> $f }
+        23 -> { &@cmd_kill -> $f }
+        24 -> { &@cmd_hex -> $f }
+        25 -> { &@cmd_drv -> $f }
+        26 -> { &@cmd_io -> $f }
+        27 -> { &@cmd_dev -> $f }
+        28 -> { &@cmd_con -> $f }
+        29 -> { &@cmd_setup -> $f }
+    }
+    @$f($arg)
 }

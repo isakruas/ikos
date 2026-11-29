@@ -1,0 +1,2 @@
+etc/boot tests/disks/basic.boot
+tmp/

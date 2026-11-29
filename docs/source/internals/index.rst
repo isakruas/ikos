@@ -16,3 +16,4 @@ follows the source layout under ``boot.ik``, ``arch/``, ``kernel/``, ``fs/``,
    memory
    filesystem
    drivers
+   loadable

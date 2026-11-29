@@ -1,0 +1,3 @@
+etc/boot tests/disks/post_ok.boot
+etc/rc tests/disks/post_ok.rc
+@addr 56

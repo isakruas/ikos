@@ -1,0 +1,2 @@
+etc/boot tests/disks/post_e4.boot
+@addr 52

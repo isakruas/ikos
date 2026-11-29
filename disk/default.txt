@@ -1,0 +1,13 @@
+# The IDE's default boot disk: make disks -> build/disk.rhai, build/disk.bin
+etc/boot disk/boot
+tmp/
+drv/lm75 drivers/ikd/lm75.ikd
+drv/pcf8574 drivers/ikd/pcf8574.ikd
+drv/mpu6050 drivers/ikd/mpu6050.ikd
+drv/24c02 drivers/ikd/24c02.ikd
+drv/hd44780 drivers/ikd/hd44780.ikd
+drv/ssd1306 drivers/ikd/ssd1306.ikd
+drv/st7789 drivers/ikd/st7789.ikd
+drv/max7219 drivers/ikd/max7219.ikd
+drv/hc595 drivers/ikd/hc595.ikd
+drv/seg7 drivers/ikd/seg7.ikd

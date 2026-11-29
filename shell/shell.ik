@@ -20,7 +20,7 @@
 
 @_prompt() {
     ? @_cwd() == 0 { @putc(47) } : { @_pwd(@_cwd()) }
-    @puts("$ ")
+    @putm(MSG_PROMPT)
 }
 
 # Finish the current line: run it (only if non-empty) and show a fresh prompt.
@@ -35,7 +35,7 @@
     ? *$len > 0 {
         ram ptr u8 $buf = LINE_BUF
         0 -> *($buf + *$len)
-        @cmd_exec(LINE_BUF)
+        @cmd_line(LINE_BUF)
         0 -> *$len
     }
     @_prompt()
@@ -75,7 +75,6 @@
     ram ptr u8 $len = LINE_LEN
     0 -> *$len
     @nl()
-    @cmd_run("init")          # run the editable /init boot script (banner + hooks)
     @_prompt()
     loop * {
         ram mut $c: u8 = 0

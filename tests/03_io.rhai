@@ -1,55 +1,25 @@
-// ikOS kernel shell tests.
+// ikOS device I/O tests: the built-in bus and pin drivers through `io`.
 //
-// The full end-to-end shell suite. It boots the real kernel image in the
-// simulator, drives the interactive shell over the virtual UART by injecting
-// keystrokes, and asserts on what the kernel prints back — exercising both
-// directions of every bus (UART, SPI, I2C, ADC) plus the filesystem,
-// mounts, scripting and error handling.
-//
-// Nothing is faked: the buses talk to real device models loaded by name, and the
-// kernel runs unmodified. Build the kernel first (`make build`) so that
-// build/boot.hex exists.
+// The boot disk (tests/disks/io.boot) declares uart0, i2c0, disk0 (at24),
+// spi0, adc0 and gpio. Each driver is exercised against the IDE's models:
+// the SPI echo slave, the AT24C256 boot disk, injected ADC levels and forced
+// GPIO inputs, including the error paths (NACK, bad argument, held pins).
 
-// ---------------------------------------------------------------------------
-// Bench: the kernel image + the same device models the breadboard ships.
-// ---------------------------------------------------------------------------
 build("boot.ik");
+load_device("tests/devices/disk_io.rhai");
 load_device("spi_echo");        // SPI slave that returns mosi+1
-load_device("at24c256");        // 32 KB I2C EEPROM @0x50, 16-bit word addressing
-                                // (what the kernel's DEV_I2C block driver expects,
-                                // so `mount 2` has real backing storage)
 
-// ADC inputs the bench presents (channel -> 10-bit value), injected before the
-// session so `adc <ch>` reads them back. Mirrors a potentiometer on a pin.
 set_adc(0, 512);
 set_adc(3, 1023);
 
-// The shell submits a line on CR (0x0D), echoes printable input, and ends every
-// prompt with "$ " — see shell/shell.ik.
-let CR = 13;
-
-// Budgets: real commands finish far sooner; the "$ " prompt breaks the wait
-// early. `mount 2` is the heavy one — it formats the external I2C EEPROM one TWI
-// byte-transaction at a time.
-let BOOT_BUDGET = 40000000;
-let CMD_BUDGET  = 60000000;
-
-// ---------------------------------------------------------------------------
-// Helpers — run a command, strip the say/prompt, evaluate.
-// ---------------------------------------------------------------------------
-
-// Type a command line + CR and return everything the kernel transmitted up to
-// the next prompt (the echoed line, the body, and the trailing "$ ").
 fn cmd(line) {
     uart_clear();
     uart_send(line);
-    uart_byte(13);                          // submit on CR
+    uart_byte(13);
     step_until_uart("$ ", 60000000);
     uart_text()
 }
 
-// Strip the echoed command line (first line) and the trailing prompt (last
-// line), leaving just the body the command actually printed.
 fn body_of(raw) {
     let lines = raw.split("\n");
     let n = lines.len();
@@ -62,61 +32,80 @@ fn body_of(raw) {
     out
 }
 
-// Count non-overlapping occurrences of `needle` in `hay`.
-fn count_of(hay, needle) {
-    if needle == "" { return 0; }
-    let n = 0;
-    let pos = hay.index_of(needle);
-    while pos >= 0 {
-        n += 1;
-        pos = hay.index_of(needle, pos + needle.len());
-    }
-    n
-}
-
-// --- check primitives --------------------------------------------------------
-fn has(name, raw, s)        { check(name, body_of(raw).contains(s)); }
-fn not_has(name, raw, s)    { check(name, !body_of(raw).contains(s)); }
-fn no_err(name, raw)        { check(name, !body_of(raw).contains("?")); }   // @eperr prints "?"
-fn count_is(name, raw, s, n){ check_eq(name, count_of(body_of(raw), s), n); }
-fn has_raw(name, raw, s)    { check(name, raw.contains(s)); }              // un-stripped (e.g. `clear`)
-fn has_all(name, raw, list) {
+fn out_is(name, raw, s) {
     let b = body_of(raw);
-    let ok = true;
-    for s in list { if !b.contains(s) { ok = false; } }
-    check(name, ok);
+    if b != s { log(name + ": got `" + b + "`, want `" + s + "`"); }
+    check(name, b == s);
+}
+fn has(name, raw, s)  { check(name, body_of(raw).contains(s)); }
+fn no_err(name, raw)  { check(name, !body_of(raw).contains("?") && !body_of(raw).contains("!")); }
+
+check("kernel reaches the shell prompt", step_until_uart("$ ", 80000000));
+
+// ===== device table ========================================================
+let devs = cmd("dev");
+for d in ["uart0 uart chr 9600", "i2c0 i2c bus", "disk0 at24 blk i2c0 50", "spi0 spi bus", "adc0 adc pin", "gpio gpio pin"] {
+    has("dev lists `" + d + "`", devs, d);
 }
 
-// ---------------------------------------------------------------------------
-// Boot: run to the first shell prompt.
-// ---------------------------------------------------------------------------
-check("kernel reaches the shell prompt", step_until_uart("$ ", 40000000));
+// ===== memory ==============================================================
+no_err("poke a kernel scratch byte", cmd("poke 0332 41"));
+out_is("peek reads it back", cmd("peek 0332"), "41");
 
-// ===== raw memory: poke/peek round-trip (hex is upper-case, unpadded) =======
-no_err("write 0x41 to free SRAM 0x0300", cmd("poke 0300 41"));
-has("read it back", cmd("peek 0300"), "41");
-no_err("write 0xFF to 0x0301", cmd("poke 0301 ff"));
-has("read it back (upper-case)", cmd("peek 0301"), "FF");
-no_err("seed 0x02 (bit1 set)", cmd("poke 0300 02"));
-no_err("sbi sets bit0", cmd("sbi 0300 0"));
-has("both bits -> 03", cmd("peek 0300"), "3");
-no_err("cbi clears bit1", cmd("cbi 0300 1"));
-has("only bit0 -> 01", cmd("peek 0300"), "1");
+// ===== spi =================================================================
+out_is("spi_echo returns mosi+1", cmd("io spi0 rd 0x41"), "66");
+out_is("0x00 -> 1", cmd("io spi0 rd 0"), "1");
+spi_mosi();
+no_err("wr sends without a result", cmd("io spi0 wr 0x41"));
+check("MCU shifted 0x41 out on MOSI", spi_mosi().contains(0x41));
+out_is("spi has no ctl", cmd("io spi0 ctl 0"), "!14");
 
-// ===== serial buses against the assets/devices bench =======================
-has("spi_echo returns mosi+1 = 0x42", cmd("spi 41"), "0x42");
-has("0x00 -> 0x01 (hex unpadded)", cmd("spi 00"), "0x1");
-has("at24c256 ACKs the write", cmd("i2c w 50 05"), "ok");
-has("I2C read returns a byte", cmd("i2c r 50"), "0x");
-// observe the MOSI side too: the MCU must have shifted out the byte we asked for
-spi_mosi();                                                  // drain prior traffic
-let spi_reply = cmd("spi 41");
-has("spi_echo returns 0x42 (again)", spi_reply, "0x42");
-check("MCU shifted out 0x41 on MOSI", spi_mosi().contains(0x41));
+// ===== i2c =================================================================
+out_is("probe: the boot disk answers", cmd("io i2c0 ctl 0 0x50"), "1");
+out_is("probe: nobody at 0x30", cmd("io i2c0 ctl 0 0x30"), "0");
+out_is("write to an absent chip is a NACK", cmd("io i2c0 wr 0x30 1"), "!13");
+out_is("read from an absent chip is a NACK", cmd("io i2c0 rd 0x30"), "!13");
+check("a read from the disk returns a byte", body_of(cmd("io i2c0 rd 0x50")).len() > 0);
 
-// ===== ADC: per-channel reads of the injected analog inputs ================
-has("channel 0 reads the injected 512", cmd("adc 0"), "512");
-has("ADCL after the channel-0 conversion", cmd("peek 0024"), "0");
-has("ADCH after the channel-0 conversion (512 -> 0x02)", cmd("peek 0025"), "2");
-has("channel 3 reads full-scale 1023", cmd("adc 3"), "1023");
-has("an unconnected channel reads 0", cmd("adc 1"), "0");
+// ===== at24 through the device =============================================
+no_err("write a byte at the end of the disk", cmd("io disk0 wr 0x7FF0 0xA5"));
+out_is("read it back", cmd("io disk0 rd 0x7FF0"), "165");
+out_is("the disk answers its probe", cmd("io disk0 ctl 0"), "1");
+
+// ===== adc =================================================================
+out_is("channel 0 reads the injected 512", cmd("io adc0 rd 0"), "512");
+out_is("channel 3 reads full scale", cmd("io adc0 rd 3"), "1023");
+out_is("an unconnected channel reads 0", cmd("io adc0 rd 1"), "0");
+out_is("channel 8 does not exist", cmd("io adc0 rd 8"), "!15");
+
+// ===== gpio ================================================================
+// Pin numbers: port * 8 + bit, A = 0 .. D = 3 (atmega32: PINA 0x39, DDRA 0x3A,
+// PORTA 0x3B; PINB 0x36 ...).
+no_err("drive PA0 high", cmd("io gpio wr 0 1"));
+check("PORTA bit 0 is set", pin(0x3B, 0));
+check("DDRA bit 0 is an output", pin(0x3A, 0));
+no_err("toggle PA0", cmd("io gpio ctl 3 0"));
+check("PORTA bit 0 is clear", !pin(0x3B, 0));
+no_err("PB0 as input", cmd("io gpio ctl 0 8"));
+set_pin(0x36, 0, true);
+out_is("PB0 reads the forced high level", cmd("io gpio rd 8"), "1");
+set_pin(0x36, 0, false);
+out_is("PB0 reads low", cmd("io gpio rd 8"), "0");
+out_is("PD1 (TXD) is held by uart0", cmd("io gpio wr 25 1"), "!16");
+out_is("PC0 (SCL) is held by i2c0", cmd("io gpio rd 16"), "!16");
+out_is("PB7 (SCK) is held by spi0", cmd("io gpio ctl 2 15"), "!16");
+out_is("pin 40 does not exist", cmd("io gpio rd 40"), "!15");
+
+// ===== chr devices: redirect and locks =====================================
+let r = cmd("say hello >@uart0");
+check("say >@uart0 writes to the USART", r.contains("hello"));
+no_err("lock the console uart", cmd("io uart0 lock"));
+no_err("the owner keeps using it", cmd("say still here"));
+no_err("unlock it", cmd("io uart0 unlock"));
+out_is("uart0 has nothing waiting", cmd("io uart0 ctl 0"), "0");
+
+// ===== shell-level errors ==================================================
+out_is("unknown device", cmd("io nope rd 0"), "?");
+out_is("unknown operation", cmd("io adc0 zap 0"), "?");
+out_is("missing operation", cmd("io adc0"), "?");
+out_is("redirect to an unknown device", cmd("say x >@nope"), "?");

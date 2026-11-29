@@ -1,0 +1,5 @@
+etc/boot tests/disks/swap_b.boot
+tmp/
+drv/pcf8574 drivers/ikd/pcf8574.ikd
+drv/lm75 drivers/ikd/lm75.ikd
+@volid 0x2E02

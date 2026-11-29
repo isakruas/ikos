@@ -1,0 +1,6 @@
+etc/boot tests/disks/ext.boot
+drv/lm75 drivers/ikd/lm75.ikd
+drv/pcf8574 drivers/ikd/pcf8574.ikd
+drv/spin tests/ikd/spin.ikd
+drv/sp tests/ikd/sp.ikd
+drv/nap tests/ikd/nap.ikd

@@ -26,8 +26,9 @@
 # allows instead of a fixed per-file slot. The internal volume (dev 0) lays out,
 # in order: node table, FAT (one next-pointer byte per cluster), data clusters.
 # FAT entry 0xFF = free cluster, 0xFE = last cluster of a file.
-#   - dev 0 (internal, 1024 B): 8 nodes, 16-byte clusters -> files up to ~832 B
-#   - dev 2 (external I2C EEPROM): 64 nodes, fixed 256-byte slots
+#   - on-chip EEPROM (`ee`, 1008 B): 8 nodes, 51 16-byte clusters -> files up
+#     to 816 B (the last 16 bytes are the kernel setup, kernel/post.ik)
+#   - 24Cxx (`at24`): 64 nodes, fixed 256-byte slots from byte 1024
 
 const FS_NODESZ:  u16 = 16
 const FS_NAMELEN: u16 = 8
@@ -39,16 +40,14 @@ const FAT_EOF:    u8 = 0xFE   # cluster is the last in a file's chain
 
 # Maximum number of files/directories on the device.
 @fs_nnodes($dev: u8) -> u16 {
-    switch $dev {
-        2 -> { return 64 }
-        * -> { return 8 }
-    }
+    ? @fs_slotted($dev) == 1 { return 64 }
+    return 8
 }
 
 # Cluster-pool geometry for the internal FAT volume (dev 0). Node table is
 # 8*16 = 128 B; the FAT is one byte per cluster right after it; data follows.
 const FAT_CLSZ:   u16 = 16
-const FAT_NCLUST: u16 = 52
+const FAT_NCLUST: u16 = 51
 const FAT_BASE:   u16 = 128
 const FAT_DATA:   u16 = 180
 
@@ -105,7 +104,7 @@ const FAT_DATA:   u16 = 180
 
 # Reads one byte of file $i at the given offset.
 @fs_data_byte($dev: u8, $i: u16, $off: u16) -> u8 {
-    ? $dev == 2 {
+    ? @fs_slotted($dev) == 1 {
         return @blk_read($dev, 1024 + ($i * 256) + $off)
     }
     ram imut $clsz: u16 = FAT_CLSZ
@@ -117,8 +116,9 @@ const FAT_DATA:   u16 = 180
 
 # Appends a single byte $c to the end of file $i.
 @fs_append_byte($dev: u8, $i: u16, $c: u8) {
+    @drv_forget($dev, $i)
     ram imut $len: u16 = @fs_len($dev, $i)
-    ? $dev == 2 {
+    ? @fs_slotted($dev) == 1 {
         ? $len < 256 {
             @blk_write($dev, 1024 + ($i * 256) + $len, $c)
             @_set_len($dev, $i, $len + 1)
@@ -157,7 +157,7 @@ const FAT_DATA:   u16 = 180
         @wdr()
     }
     # Mark every cluster of the internal volume's FAT free.
-    ? $dev != 2 {
+    ? @fs_slotted($dev) == 0 {
         loop 0..FAT_NCLUST -> $c {
             @_fat_set($dev, $c, FAT_FREE)
             @wdr()
@@ -169,7 +169,20 @@ const FAT_DATA:   u16 = 180
         @blk_write($dev, $k, 0)
     }
     @_set_fclust($dev, 0, FAT_FREE)
+    # Volume id (root node bytes 13..14): lets the kernel notice that a
+    # removable volume was swapped for another one (see kernel/driver.ik).
+    ($fs_vol_seq + @uptime()) | 1 -> $fs_vol_seq
+    @blk_write($dev, FS_VOLID, $fs_vol_seq & 0xFF)
+    @blk_write($dev, FS_VOLID + 1, ($fs_vol_seq / 256) & 0xFF)
     @blk_write($dev, 0, FS_DIR)
+}
+
+const FS_VOLID: u16 = 13
+ram mut $fs_vol_seq: u16 = 0x5A3C
+@fs_volid($dev: u8) -> u16 {
+    ram imut $lo: u16 = @blk_read($dev, FS_VOLID)
+    ram imut $hi: u16 = @blk_read($dev, FS_VOLID + 1)
+    return $lo + ($hi * 256)
 }
 
 @fs_blank($dev: u8) -> u8 {
@@ -338,7 +351,7 @@ const FAT_DATA:   u16 = 180
 # Return file $i's cluster chain to the free pool and mark it empty (internal
 # volume only; the I2C volume uses fixed slots with no chain).
 @_free_chain($dev: u8, $i: u16) {
-    ? $dev == 2 { return }
+    ? @fs_slotted($dev) == 1 { return }
     ram mut $c: u16 = @_fclust($dev, $i)
     ram mut $go: u8 = 1
     ? $c == FAT_FREE { 0 -> $go }
@@ -356,11 +369,13 @@ const FAT_DATA:   u16 = 180
 # overwrite: just zeroing the length would orphan the old clusters and leave the
 # next append linking onto stale chain state.
 @fs_truncate($dev: u8, $i: u16) {
+    @drv_forget($dev, $i)
     @_free_chain($dev, $i)
     @_set_len($dev, $i, 0)
 }
 
 @fs_delete($dev: u8, $i: u16) -> u8 {
+    @drv_forget($dev, $i)
     ? @fs_type($dev, $i) == FS_DIR {
         ram imut $nnodes: u16 = @fs_nnodes($dev)
         loop 0..$nnodes -> $k {

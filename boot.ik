@@ -20,23 +20,38 @@ target atmega32
 import std/uart
 import std/conv
 import std/eeprom
-import std/spi
 import std/twi
-import std/adc
 import std/wdt
+import std/crc
 import config
 import kernel/memory
 import arch/cpu
 import arch/timer
+import kernel/names
+import kernel/dev
 import drivers/serial
-import drivers/bus
+import drivers/uart
+import drivers/i2c
+import drivers/at24
+import drivers/ee
+import drivers/gpio
+import drivers/adc
+import drivers/spi
+import drivers/pwm
+import drivers/cnt
+import drivers/acmp
+import drivers/xint
+import drivers/hw
 import kernel/sched
 import kernel/syscall
 import fs/block
 import fs/mount
 import fs/treefs
+import kernel/driver
+import kernel/post
 import shell/script
 import shell/commands
+import shell/devcmds
 import shell/shell
 
 @main {
@@ -46,22 +61,20 @@ import shell/shell
     # (%WDT_STATUS_REG = MCUCSR on classic AVR), then disable via the std helper.
     %WDT_STATUS_REG & 0xF7 -> %WDT_STATUS_REG
     @wdt_disable()
-    # (SRAM is already zeroed by the compiler's crt0 before @main, so no
-    # explicit .bss clear is needed here.)
-    # @bss_clear()
-    @uart_init(UART_UBRR)
-    @kbanner()
+    # P1: kernel. The setup area says where the boot disk is and how fast the
+    # POST line runs; the USART is set up raw for that line only, until
+    # /etc/boot binds a console (kernel/post.ik).
+    @setup_load()
+    @uart_init($post_ubrr)
     @sched_init()
     @timer_init()
-    ? @fs_blank(DEV_ROOT) == 1 { @fs_format(DEV_ROOT) }
-    @_seed_init()
-    @proc_start(0, &@shell_main)
+    # Process 0 runs the rest of the boot (P2..P7) and then the shell, so
+    # drivers may sleep and yield while they start.
+    @proc_start(0, &@init_main)
     # Arm the watchdog as a hang recovery net (~2 s). It is kicked once per
     # scheduler iteration (@scheduler), so cooperative scheduling keeps it happy;
     # if a process ever locks up without yielding, control never returns to the
-    # scheduler, the watchdog is not kicked, and the chip resets itself. Armed
-    # only now -- after the slow boot-time init (fs_format) -- so that init can
-    # never trip it.
+    # scheduler, the watchdog is not kicked, and the chip resets itself.
     @wdt_enable(0x07)
     @sei()
     @scheduler()

@@ -1,0 +1,11 @@
+io uart0 lock
+io uart0 ctl 2
+io uart0 wr 85
+slp 20
+set a io uart0 rd
+set b io uart0 ctl 0
+io uart0 wr 86
+slp 200
+io uart0 ctl 2
+io uart0 unlock
+say $a $b > r

@@ -1,0 +1,3 @@
+etc/boot tests/disks/post_e5.boot
+drv/lm75 drivers/ikd/lm75.ikd
+@addr 53

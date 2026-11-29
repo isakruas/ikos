@@ -14,8 +14,8 @@
 // Bench: the kernel image + the same device models the breadboard ships.
 // ---------------------------------------------------------------------------
 build("boot.ik");
+load_device("tests/devices/disk_basic.rhai");   // boot disk: /etc/boot + root volume
 load_device("spi_echo");        // SPI slave that returns mosi+1
-load_device("at24c256");        // 32 KB I2C EEPROM @0x50, 16-bit word addressing
                                 // (what the kernel's DEV_I2C block driver expects,
                                 // so `mount 2` has real backing storage)
 

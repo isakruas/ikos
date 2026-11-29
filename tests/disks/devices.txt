@@ -1,0 +1,5 @@
+etc/boot tests/disks/devices.boot
+lb tests/disks/devices.lb
+tmp/
+drv/24c02 drivers/ikd/24c02.ikd
+@addr 56

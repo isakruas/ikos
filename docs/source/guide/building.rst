@@ -51,11 +51,20 @@ The device is selected by the ``target`` declaration at the top of ``boot.ik``:
 
    target atmega328p
 
-``atmega32`` and ``atmega328p`` are supported out of the box. The SRAM map in
-``kernel/memory.ik`` is chosen to fit both, and ``arch/timer.ik`` is a small
-per-target HAL — a ``? target == ...`` block per device that programs Timer0.
-Porting to another classic AVR means adding its timer block there (and, if its
-ADC registers differ, the addresses used by the ``adc`` command).
+``atmega32`` (the default) and ``atmega328p`` are supported. ``kernel/memory.ik``
+has an SRAM map per target, ``arch/timer.ik`` a Timer0 block per target, and the
+built-in drivers a pin table per target (the ATmega328P has no port A and puts
+PWM, counter and comparator functions on other pins). The test suite runs on
+the ATmega32, whose pin numbers it uses.
+
+Boot disk
+=========
+
+The kernel boots from a 24Cxx EEPROM on the I2C bus. ``make disks`` builds the
+default disk from ``disk/default.txt`` (``/etc/boot`` from ``disk/boot``, an
+empty ``/tmp`` and every driver in ``drivers/ikd``) as ``build/disk.bin``, the
+raw image to program into a real chip, and ``build/disk.rhai``, an AT24C256
+model preloaded with it for the IDE breadboard.
 
 Footprint
 =========

@@ -4,10 +4,16 @@ ikOS Reference Manual
 
 **ikOS** is a small multitasking kernel for 8-bit Atmel/Microchip **AVR**
 microcontrollers, written in the **ik** language and built with the **ik8b**
-toolchain. It boots into an interactive shell over the UART, with a tiny
-scripting language, a hierarchical filesystem on the on-chip EEPROM, and
-commands for files, processes, memory, GPIO, and the serial buses
-(UART/SPI/I2C/ADC).
+toolchain. The kernel schedules processes, protects memory and stacks, and
+keeps a table of devices; every access to hardware, the console included, goes
+through a device driver. Drivers for the peripherals inside the
+microcontroller (UART, I2C, SPI, GPIO, ADC, PWM, counters, comparator, external
+interrupts, EEPROM) are built in. Drivers for chips outside it (sensors,
+displays, memories) are bytecode images on the boot disk, an I2C EEPROM, loaded
+on demand, so supporting a new chip needs no rebuild. At reset a power-on self
+test reads ``/etc/boot`` from that disk, starts the declared devices and opens
+an interactive shell with a small scripting language and a hierarchical
+filesystem.
 
 It targets the ``atmega32`` and ``atmega328p`` out of the box and fits in
 32 KB of flash with a few hundred bytes of SRAM. Scheduling is **cooperative**:
@@ -16,8 +22,9 @@ sleeps. ikOS is not a hard real-time OS — there is no preemption or priority
 scheduling.
 
 This manual is organised into three parts: a **user guide** (build it, drive the
-shell, write scripts, use storage), a **kernel internals** section (boot,
-scheduler, memory map, filesystem, drivers), and a **reference** (the full
+shell, declare devices, write scripts, use storage), a **kernel internals**
+section (boot and POST, scheduler, memory map, filesystem, device registry,
+extension drivers), and a **reference** (the full
 command set).
 
 .. rubric:: Meet Iki
@@ -44,16 +51,19 @@ work. Small, collaborative, capable — that is Iki.
 .. code-block:: text
 
    ikOS 0.1.0 Sauva GPL-3.0+
-   /$ mkd etc
-   /$ cd etc
+   /$ dev
+   disk0 at24 blk i2c0 50
+   i2c0 i2c bus
+   uart0 uart chr 9600
+   spi0 spi bus
+   adc0 adc pin
+   gpio gpio pin
+   /$ dev add temp lm75 i2c0 48
+   /$ io temp rd
+   250
    /$ say hello >> motd
    /$ cat motd
    hello
-   /$ cd /
-   /$ ls
-   /
-   `-- etc/
-       `-- motd
 
 .. toctree::
    :maxdepth: 2
