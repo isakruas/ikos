@@ -180,7 +180,8 @@ out_is("a second op is refused while one runs", cmd("io spin r"), "!10");
 out_is("loading another driver is refused", cmd("io lm75 r"), "!10");
 out_is("unloading is refused", cmd("drv ul nap"), "?");
 no_err("let the job finish", cmd("slp 80"));
-out_is("the job has exited", cmd("ps"), "0 X");
+let ps = body_of(cmd("ps"));
+check("the job has exited (only the shell is listed)", ps.starts_with("0 X ") && !ps.contains("\n"));
 no_err("unload nap afterwards", cmd("drv ul nap"));
 out_is("drivers run again", cmd("io lm75 r"), "25.0");
 

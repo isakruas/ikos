@@ -75,6 +75,9 @@ const BSS_LEN:    u16 = 0x0226   # 0x0340..0x0565
 const STK0_TOP:   u16 = 0x07FF   # 0x06C0..0x07FF (320 B)
 const STK1_TOP:   u16 = 0x06BF   # 0x0620..0x06BF (160 B)
 const STK2_TOP:   u16 = 0x061F   # 0x0566..0x061F (186 B)
+const STK0_BOT:   u16 = 0x06C0
+const STK1_BOT:   u16 = 0x0620
+const STK2_BOT:   u16 = 0x0566
 
 # Process states.
 const ST_UNUSED:   u8 = 0

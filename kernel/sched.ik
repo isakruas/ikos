@@ -48,7 +48,80 @@
 }
 
 # Admit a process: bootstrap its stack to begin at $entry and mark it READY.
+@proc_stack_bottom($pid: u8) -> u16 {
+    switch $pid {
+        0 -> { return STK0_BOT }
+        1 -> { return STK1_BOT }
+        * -> { return STK2_BOT }
+    }
+}
+
+# Stack guard. A process stack is filled with STK_FILL when the process
+# starts; the two lowest bytes act as a canary that the scheduler checks every
+# time the process gives the CPU back, and the length of the untouched run
+# from the bottom is the stack headroom `ps` reports.
+const STK_FILL: u8 = 0xA5
+
+@_stk_fill($pid: u8) {
+    ram imut $bot: u16 = @proc_stack_bottom($pid)
+    ram imut $top: u16 = @proc_stack_top($pid)
+    ram ptr u8 $p = $bot
+    loop 0..($top - $bot + 1) -> $i { STK_FILL -> *($p + $i) }
+}
+
+# Bytes at the bottom of the stack never written since the process started.
+@stk_free($pid: u8) -> u16 {
+    ram imut $bot: u16 = @proc_stack_bottom($pid)
+    ram imut $top: u16 = @proc_stack_top($pid)
+    ram ptr u8 $p = $bot
+    ram mut $n: u16 = 0
+    loop 0..($top - $bot + 1) -> $i {
+        ? *($p + $i) == STK_FILL { $n + 1 -> $n } : { ($top - $bot + 1) -> $i }
+    }
+    return $n
+}
+
+@_stk_ok($pid: u8) -> u8 {
+    ram ptr u8 $p = @proc_stack_bottom($pid)
+    ? *$p != STK_FILL { return 0 }
+    ? *($p + 1) != STK_FILL { return 0 }
+    return 1
+}
+
+# Stack bytes left below the current stack pointer in the running process.
+# Recursive kernel code checks this before descending (STK_MARGIN covers the
+# deepest leaf call chain plus a timer interrupt frame).
+const STK_MARGIN: u16 = 96
+@stk_room() -> u16 {
+    ram ptr u8 $spl = 0x5D
+    ram ptr u8 $sph = 0x5E
+    ram imut $sp: u16 = *$spl + (*$sph * 256)
+    ram imut $bot: u16 = @proc_stack_bottom(@getpid())
+    ? $sp <= $bot { return 0 }
+    return $sp - $bot
+}
+@stk_deep() -> u8 {
+    ? @stk_room() < STK_MARGIN { return 1 }
+    return 0
+}
+
+# A process overran its stack (into the region below it). It cannot be
+# resumed safely: report it, then restart the shell or drop a background job.
+@_stk_fault($pid: u8) {
+    ram ptr u8 $rm = REDIRECT_MODE
+    0 -> *$rm
+    @puts("\n!stk ")
+    @put_u16($pid)
+    @nl()
+    ? $pid == 0 {
+        @proc_start(0, &@shell_main)
+    } : {
+        @proc_kill($pid)
+    }
+}
+
 @proc_start($pid: u8, $entry: u16) {
+    @_stk_fill($pid)
     ram imut $top: u16  = @proc_stack_top($pid)
     ram imut $slot: u16 = PROC_SP + ($pid * 2)
     @ctx_bootstrap($top, $slot, $entry)
@@ -104,6 +177,9 @@
                 ram imut $sa: u16 = PROC_SP + ($i * 2)
                 ram ptr u16 $sp = $sa
                 @ctx_switch(SCHED_SP, *$sp)
+                ? *$sp_state != ST_UNUSED {
+                    ? @_stk_ok($i & 0xFF) == 0 { @_stk_fault($i & 0xFF) }
+                }
             }
         }
         ? $any_ready == 0 {

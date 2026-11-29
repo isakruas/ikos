@@ -116,6 +116,8 @@
             ? $s == ST_RUNNING { 88 -> $c }
             ? $s == ST_SLEEPING { 83 -> $c }
             @putc($c)
+            @putc(32)
+            @put_u16(@stk_free($i & 0xFF))
             @nl()
         }
     }
@@ -145,18 +147,42 @@
     }
 }
 
-@_pwd($loc: u16) {
+# Path components are walked upwards with parent pointers, stepping from the
+# root of a mounted volume to its mountpoint; no recursion.
+# Next location up the displayed path from $loc, or 0xFFFF at the root.
+@_pwd_up($loc: u16) -> u16 {
     ram imut $dev: u8 = @loc_dev($loc)
     ram imut $node: u16 = @loc_node($loc)
     ? $node == 0 {
-        ? $dev == 0 { return }
-        ram imut $mp: u16 = @mount_mp_of($dev)
-        ? $mp != 0xFFFF { @_pwd($mp) }
-        return
+        ? $dev == 0 { return 0xFFFF }
+        return @mount_mp_of($dev)
     }
-    @_pwd(@loc($dev, @fs_parent($dev, $node)))
-    @putc(47)
-    @_pname($dev, $node)
+    return @loc($dev, @fs_parent($dev, $node))
+}
+# The $k-th named component above $loc (1 = the nearest), 0xFFFF if none.
+@_pwd_nth($loc: u16, $k: u16) -> u16 {
+    ram mut $x: u16 = $loc
+    ram mut $n: u16 = 0
+    loop 0..64 -> $guard {
+        ? $x == 0xFFFF { return 0xFFFF }
+        ? @loc_node($x) != 0 {
+            $n + 1 -> $n
+            ? $n == $k { return $x }
+        }
+        @_pwd_up($x) -> $x
+    }
+    return 0xFFFF
+}
+@_pwd($loc: u16) {
+    ram mut $depth: u16 = 0
+    loop 1..65 -> $k {
+        ? @_pwd_nth($loc, $k) == 0xFFFF { 65 -> $k } : { $k -> $depth }
+    }
+    loop 0..$depth -> $i {
+        ram imut $x: u16 = @_pwd_nth($loc, $depth - $i)
+        @putc(47)
+        @_pname(@loc_dev($x), @loc_node($x))
+    }
 }
 @cmd_pwd() {
     ? @_cwd() == 0 { @putc(47) } : { @_pwd(@_cwd()) }
@@ -248,17 +274,27 @@
 # Delete $node and its whole subtree (depth-first): children first, so each dir
 # is empty by the time @fs_delete reaches it. fs_delete only marks nodes FS_FREE
 # (no index shifting), so the scan stays valid while we recurse.
-@_rm_tree($dev: u8, $node: u16, $depth: u16) {
-    # Bound recursion to the same 14-level limit @_tree uses, so a deep tree
-    # cannot overflow the small (288 B) shell stack -- especially since the
-    # timer ISR may nest its frame on top mid-recursion.
-    ? $depth < 14 {
-        ram imut $nnodes: u16 = @fs_nnodes($dev)
-        loop 0..$nnodes -> $i {
-            ? @fs_is_child($dev, $i, $node) == 1 { @_rm_tree($dev, $i, $depth + 1) }
-        }
+# First child of ($dev, $dir) by node index, or 0xFFFF. Does not cross mounts.
+@_first_child($dev: u8, $dir: u16) -> u16 {
+    loop 0..@fs_nnodes($dev) -> $i {
+        ? @fs_is_child($dev, $i, $dir) == 1 { return $i }
     }
-    @fs_delete($dev, $node)
+    return 0xFFFF
+}
+
+# Delete $node and its whole subtree, iteratively: each pass walks down to a
+# node without children and deletes it, so a directory is always empty by the
+# time it is deleted. Runs in constant stack regardless of depth.
+@_rm_tree($dev: u8, $node: u16) {
+    loop 0..(@fs_nnodes($dev) + 1) -> $pass {
+        ram mut $x: u16 = $node
+        loop 0..64 -> $d {
+            ram imut $c: u16 = @_first_child($dev, $x)
+            ? $c == 0xFFFF { 64 -> $d } : { $c -> $x }
+        }
+        @fs_delete($dev, $x)
+        ? $x == $node { return }
+    }
 }
 
 @cmd_rm($arg: u16) {
@@ -278,7 +314,7 @@
             ram imut $dv: u8 = @loc_dev($d)
             ram imut $dn: u16 = @loc_node($d)
             loop 0..@fs_nnodes($dv) -> $i {
-                ? @fs_is_child($dv, $i, $dn) == 1 { @_rm_tree($dv, $i, 1) }
+                ? @fs_is_child($dv, $i, $dn) == 1 { @_rm_tree($dv, $i) }
             }
             return
         }
@@ -286,7 +322,7 @@
     ram imut $loc: u16 = @fs_resolve($arg, @_cwd())
     ? $loc == 0xFFFF { @eperr() return }
     ? @loc_node($loc) == 0 { @eperr() return }
-    @_rm_tree(@loc_dev($loc), @loc_node($loc), 0)
+    @_rm_tree(@loc_dev($loc), @loc_node($loc))
 }
 
 # Copy file ($sd:$sn) into directory ($dd:$dn), keeping its name. Crosses devices
@@ -358,52 +394,99 @@
     }
 }
 
-# Print one node and its subtree. The prefix columns are drawn from the per-depth
-# "last child" flags: an ancestor that was a last child gets blank space, others
-# get a continuing vertical bar.
-@_tree($dev: u8, $n: u16, $depth: u16, $is_last: u8) {
+# `ls` tree walk, iterative (constant stack). Locations are packed
+# (device, node). A mountpoint is listed with the children of the mounted
+# volume's root. Siblings are visited in node-index order; per-depth
+# "last child" flags in TREE_LAST pick the connector columns.
+
+# The location whose children are listed under $loc: the mounted root for a
+# mountpoint, else $loc itself.
+@_tw_cont($loc: u16) -> u16 {
+    ram imut $m: u8 = @mount_at($loc)
+    ? $m != 0xFF { return @loc($m, 0) }
+    return $loc
+}
+# First listed child of $loc, or 0xFFFF.
+@_tw_first($loc: u16) -> u16 {
+    ram imut $c: u16 = @_tw_cont($loc)
+    ram imut $dev: u8 = @loc_dev($c)
+    ram imut $k: u16 = @_first_child($dev, @loc_node($c))
+    ? $k == 0xFFFF { return 0xFFFF }
+    return @loc($dev, $k)
+}
+# Next sibling of $loc (same device, same parent, higher index), or 0xFFFF.
+@_tw_next($loc: u16) -> u16 {
+    ram imut $dev: u8 = @loc_dev($loc)
+    ram imut $node: u16 = @loc_node($loc)
+    ram imut $par: u16 = @fs_parent($dev, $node)
+    loop ($node + 1)..@fs_nnodes($dev) -> $i {
+        ? @fs_is_child($dev, $i, $par) == 1 { return @loc($dev, $i) }
+    }
+    return 0xFFFF
+}
+
+@_tw_line($loc: u16, $depth: u16, $last: u8, $more: u8) {
+    ram ptr u8 $tl = TREE_LAST
     ? $depth > 0 {
-        ram ptr u8 $tl = TREE_LAST
         loop 1..$depth -> $a {
             ? *($tl + $a) == 1 { @puts("    ") } : { @puts("|   ") }
         }
-        ? $is_last == 1 { @puts("`-- ") } : { @puts("|-- ") }
-        $is_last -> *($tl + $depth)
+        ? $last == 1 { @puts("`-- ") } : { @puts("|-- ") }
+        $last -> *($tl + $depth)
     }
-    @_pname($dev, $n)
-    ? @fs_type($dev, $n) == FS_DIR { @putc(47) }
+    ram imut $dev: u8 = @loc_dev($loc)
+    ram imut $node: u16 = @loc_node($loc)
+    @_pname($dev, $node)
+    ? @fs_type($dev, $node) == FS_DIR { @putc(47) }
+    ? $more == 1 { @puts(" ...") }
     @nl()
-    ? $depth < 13 {
-        ram imut $m: u8 = @mount_at(@loc($dev, $n))
-        ? $m != 0xFF {
-            @_tree_kids($m, 0, $depth + 1)
-        } : {
-            ? @fs_type($dev, $n) == FS_DIR {
-                @_tree_kids($dev, $n, $depth + 1)
+}
+
+@_tree($root: u16) {
+    ram imut $rc: u16 = @_tw_cont($root)
+    ram mut $x: u16 = @_tw_first($root)
+    ram mut $more: u8 = 0
+    ? $x != 0xFFFF { 1 -> $more }
+    @_tw_line($root, 0, 1, 0)
+    ram mut $depth: u16 = 1
+    loop 0..300 -> $guard {
+        ? $x == 0xFFFF { 300 -> $guard } : {
+            ram mut $last: u8 = 0
+            ? @_tw_next($x) == 0xFFFF { 1 -> $last }
+            ram imut $child: u16 = @_tw_first($x)
+            ram mut $deeper: u8 = 0
+            ? $child != 0xFFFF { 1 -> $deeper }
+            ram mut $elide: u8 = 0
+            ? $depth >= 13 { $deeper -> $elide  0 -> $deeper }
+            @_tw_line($x, $depth, $last, $elide)
+            ? $deeper == 1 {
+                $child -> $x
+                $depth + 1 -> $depth
+            } : {
+                # Advance to the next sibling, climbing while there is none.
+                loop 0..64 -> $up {
+                    ram imut $s: u16 = @_tw_next($x)
+                    ? $s != 0xFFFF {
+                        $s -> $x
+                        64 -> $up
+                    } : {
+                        ram imut $dev: u8 = @loc_dev($x)
+                        ram imut $p: u16 = @loc($dev, @fs_parent($dev, @loc_node($x)))
+                        ? $p == $rc {
+                            0xFFFF -> $x
+                            64 -> $up
+                        } : {
+                            # A mounted volume's root is shown as its mountpoint.
+                            ? @loc_node($p) == 0 { @mount_mp_of($dev) -> $x } : { $p -> $x }
+                            $depth - 1 -> $depth
+                        }
+                    }
+                }
             }
         }
     }
 }
-# Recurse over a directory's children, tagging the highest-indexed one as last.
-@_tree_kids($dev: u8, $parent: u16, $depth: u16) {
-    ram mut $last: u16 = 0
-    ram mut $any: u8 = 0
-    ram imut $nnodes: u16 = @fs_nnodes($dev)
-    loop 0..$nnodes -> $i {
-        ? @fs_is_child($dev, $i, $parent) == 1 {
-            $i -> $last
-            1 -> $any
-        }
-    }
-    ? $any == 0 { return }
-    loop 0..$nnodes -> $j {
-        ? @fs_is_child($dev, $j, $parent) == 1 {
-            ram mut $il: u8 = 0
-            ? $j == $last { 1 -> $il }
-            @_tree($dev, $j, $depth, $il)
-        }
-    }
-}
+
 # ls [path]   list a directory and everything under it.
 @cmd_ls($arg: u16) {
     ram mut $loc: u16 = @_cwd()
@@ -411,7 +494,7 @@
         @fs_resolve($arg, @_cwd()) -> $loc
         ? $loc == 0xFFFF { @eperr() return }
     }
-    @_tree(@loc_dev($loc), @loc_node($loc), 0, 1)
+    @_tree($loc)
 }
 
 # fmt [dev]   wipe a filesystem and re-create an empty root. No argument formats
@@ -454,6 +537,9 @@
 # Run a file as a script: one command per line.
 @cmd_run($arg: u16) {
     ? $arg == 0 { @eperr() return }
+    # Scripts may run scripts; each level costs stack. Refuse a level the
+    # calling process has no room for.
+    ? @stk_deep() == 1 { @eperr() return }
     # a trailing " &" runs the script as a background process
     ram imut $rest: u16 = @_split($arg)
     ram mut $bg: u8 = 0
