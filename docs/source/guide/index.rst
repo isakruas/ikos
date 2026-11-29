@@ -13,3 +13,4 @@ filesystem and mountable storage.
    scripting
    filesystem
    processes
+   drivers

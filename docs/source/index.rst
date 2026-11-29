@@ -7,7 +7,8 @@ microcontrollers, written in the **ik** language and built with the **ik8b**
 toolchain. It boots into an interactive shell over the UART, with a tiny
 scripting language, a hierarchical filesystem on the on-chip EEPROM, and
 commands for files, processes, memory, GPIO, and the serial buses
-(UART/SPI/I2C/ADC).
+(UART/SPI/I2C/ADC). Drivers for chips on those buses are bytecode images loaded
+on demand from an external EEPROM.
 
 It targets the ``atmega32`` and ``atmega328p`` out of the box and fits in
 32 KB of flash with a few hundred bytes of SRAM. Scheduling is **cooperative**:

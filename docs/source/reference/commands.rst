@@ -14,6 +14,7 @@ Command names are short on purpose. The full set, by area:
 * **Filesystem:** ``pwd`` ``cd`` ``ls`` ``mkd`` ``new`` ``cat`` ``rm`` ``cp``
   ``mv`` ``fmt`` ``mnt`` ``umnt`` (plus ``>`` / ``>>`` redirection)
 * **Memory / I/O:** ``peek`` ``poke`` ``sbi`` ``cbi`` ``spi`` ``i2c`` ``adc``
+* **Drivers:** ``io`` ``drv`` ``hex``
 * **Scripting:** ``set`` ``if`` ``rep`` ``run``
 
 System and process
@@ -112,6 +113,32 @@ Memory and I/O
 ``adc <ch>``
    Run one ADC conversion on channel ``<ch>`` and print the 10-bit result
    (0–1023).
+
+Drivers
+=======
+
+See :doc:`/guide/drivers` for installing drivers and :doc:`/internals/loadable`
+for the image format and fault codes.
+
+``io <name> <op> [a] [b]``
+   Run op ``<op>`` of driver ``<name>``: ``i`` (init), ``r`` (rd), ``w`` (wr) or
+   ``c`` (ctl). The driver is loaded from ``drv/<name>`` on the external EEPROM
+   (or, failing that, the root volume) if it is not resident. ``a`` and ``b``
+   default to 0 and are decimal expressions as in ``set``, or hexadecimal with a
+   ``0x`` prefix. A result left by the op is printed in decimal. An op the
+   driver does not provide prints ``?``; a fault prints ``!<code>``.
+
+``drv``
+   List resident drivers: slot, name and code size in bytes.
+
+``drv ld <name>`` / ``drv ul <name>``
+   Load a driver (running its ``init`` op) / drop it from its slot.
+
+``hex <path> <hh..>``
+   Append the bytes given as hexadecimal pairs to a file, creating it if
+   missing. Spaces between pairs are optional. The payload is checked before
+   the file is touched. This is how driver images are installed over the
+   console.
 
 Scripting
 =========

@@ -6,6 +6,8 @@ Device access is split between a console driver (``drivers/serial.ik``) and the
 serial-bus commands (``drivers/bus.ik``). The kernel uses the ik8b standard
 library (``std/uart``, ``std/spi``, ``std/twi``, ``std/eeprom``, ``std/conv``)
 for the register-level primitives and adds thin shell-facing wrappers.
+Drivers for individual chips on the buses are loaded at run time instead of
+being compiled in; see :doc:`loadable`.
 
 Console (UART)
 ==============
@@ -57,4 +59,5 @@ Buses and storage together
 
 Because the filesystem's device 2 lives on the same TWI bus as the ``i2c``
 command, an external 24Cxx EEPROM can serve both as a mountable volume and as a
-target for raw ``i2c`` transactions.
+target for raw ``i2c`` transactions. It is also where the loader looks first for
+loadable driver images (:doc:`loadable`).

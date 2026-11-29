@@ -22,6 +22,14 @@ the ATmega32 (RAM ``0x0060``–``0x085F``) and the ATmega328p
 statics on either part — and process stacks fill up to ``0x07FF``, leaving
 ``0x0800``–RAMEND for the scheduler/reset stack on whichever device.
 
+Everything below ``0x0340`` belongs to the compiler: file-scope variables
+(including the loadable-driver cache in ``kernel/driver.ik``) and string
+literals that live in SRAM. ``make build`` runs ``tools/check_sram.py`` on the
+compiler report and fails if those statics would reach ``0x0340``; the current
+kernel ends them at ``0x0257`` on the ATmega32 and ``0x02F7`` on the ATmega328p.
+Shell command names are kept in flash (``@_cmd_index``) to leave room for the
+driver cache.
+
 =================== ====================================================
 Range               Contents
 =================== ====================================================
