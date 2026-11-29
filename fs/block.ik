@@ -15,102 +15,42 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Block-storage layer. A filesystem addresses bytes within a device; the device
-# id selects the backend:
-#   0  on-chip EEPROM (the root filesystem, uses the whole 1 KB)
-#   2  external I2C EEPROM (24Cxx) at 0x50, 16-bit word addresses
+# Block layer: the filesystem reads and writes bytes of a blk-class device
+# (a 24Cxx on the TWI bus, the on-chip EEPROM) through the device registry.
+# Failures are recorded per process by the driver (kernel/dev.ik) and reported
+# by the shell after the command; a failed device answers 0xFF for the rest of
+# the command.
 
-const DEV_ROOT: u8  = 0
-const DEV_I2C:  u8  = 2
-const PART_SIZE: u16 = 0x400
-const I2C_ADDR:  u8  = 0x50
-const EE_POLLS:  u16 = 2000    # ACK polls while a 24Cxx write cycle may run
-
-# First block-device failure of the current command, per process (indexed by
-# pid, NPROC entries): 0 = none, else dev + 1. Once a device has failed,
-# further accesses to it in the same command are skipped (reads return 0xFF),
-# so a half-done operation stops instead of writing a mix of good and bad
-# data. The shell reports and clears it after each command line.
-ram mut $blk_err: u8[3] = 0
-# Set after a write to the 24Cxx: its internal write cycle (t_WR, up to 5 ms)
-# may still be running, during which it NACKs its address.
-ram mut $ee_busy: u8 = 0
-
-@blk_error() -> u8 { return $blk_err[@getpid()] }
-@blk_clear() { 0 -> $blk_err[@getpid()] }
-
-@_blk_failed($dev: u8) -> u8 {
-    ? $blk_err[@getpid()] == $dev + 1 { return 1 }
-    return 0
-}
-@_blk_fail($dev: u8) {
-    @i2c_release()
-    ram imut $p: u8 = @getpid()
-    ? $blk_err[$p] == 0 { $dev + 1 -> $blk_err[$p] }
-}
-
-# Address the 24Cxx for writing and send the 16-bit word address. Polls for the
-# ACK while a write cycle may be in progress; a chip that never answers (absent,
-# or stuck) makes this return 0 with the bus released.
-@_ee_select($addr: u16) -> u8 {
-    ram mut $tries: u16 = 1
-    ? $ee_busy != 0 { EE_POLLS -> $tries }
-    ram mut $ok: u8 = 0
-    loop 0..$tries -> $t {
-        ? @i2c_select(I2C_ADDR * 2) == 1 {
-            1 -> $ok
-            $tries -> $t
-        }
-    }
-    ? $ok == 0 { return 0 }
-    0 -> $ee_busy
-    ? @i2c_tx(($addr / 256) & 0xFF) != I2C_ST_DATAW { @i2c_stop() return 0 }
-    ? @i2c_tx($addr & 0xFF) != I2C_ST_DATAW { @i2c_stop() return 0 }
-    return 1
-}
-
-@_i2c_read($addr: u16) -> u8 {
-    ? @_blk_failed(DEV_I2C) == 1 { return 0xFF }
-    ? @_ee_select($addr) == 0 { @_blk_fail(DEV_I2C) return 0xFF }
-    ? @i2c_select(I2C_ADDR * 2 + 1) == 0 { @_blk_fail(DEV_I2C) return 0xFF }
-    ram imut $v: u8 = @i2c_rx(0)
-    ? @i2c_rx_status() != 0x58 { @_blk_fail(DEV_I2C) return 0xFF }
-    @i2c_stop()
-    return $v
-}
-
-@_i2c_write($addr: u16, $val: u8) {
-    ? @_blk_failed(DEV_I2C) == 1 { return }
-    ? @_ee_select($addr) == 0 { @_blk_fail(DEV_I2C) return }
-    ? @i2c_tx($val) != I2C_ST_DATAW { @_blk_fail(DEV_I2C) return }
-    @i2c_stop()
-    1 -> $ee_busy
-}
-
-# 1 if the external EEPROM answers its address (waiting out a write cycle).
-# Does not record a failure: used to probe for the device.
-@blk_present($dev: u8) -> u8 {
-    ? $dev != DEV_I2C { return 1 }
-    ? @_ee_select(0) == 0 { return 0 }
-    @i2c_stop()
-    return 1
+# The filesystem calls the block drivers directly rather than through
+# @dev_op: a disk read can happen inside a device operation (an extension's
+# image is read from the boot disk), and a direct call keeps that nesting
+# shallow on the process stack. Only the built-in block drivers carry
+# filesystems.
+@_blk_sla($dev: u8) -> u8 {
+    ? $dev == BOOTDEV { return $boot_sla }
+    return $dev_addr[$dev]
 }
 
 @blk_read($dev: u8, $addr: u16) -> u8 {
-    switch $dev {
-        DEV_I2C -> { return @_i2c_read($addr) }
-        * -> {
-            ram imut $base: u16 = $dev
-            return @eeprom_read(($base * PART_SIZE) + $addr)
-        }
-    }
+    $dev -> $dev_cur
+    ? @_dev_failed($dev) == 1 { return 0xFF }
+    ? @fs_slotted($dev) == 1 { return @at24_op(@_blk_sla($dev), DOP_RD, $addr, 0) & 0xFF }
+    return @ee_op(DOP_RD, $addr, 0) & 0xFF
 }
+
 @blk_write($dev: u8, $addr: u16, $val: u8) {
-    switch $dev {
-        DEV_I2C -> { @_i2c_write($addr, $val) }
-        * -> {
-            ram imut $base: u16 = $dev
-            @eeprom_write(($base * PART_SIZE) + $addr, $val)
-        }
+    $dev -> $dev_cur
+    ? @_dev_failed($dev) == 1 { return }
+    ? @fs_slotted($dev) == 1 {
+        @at24_op(@_blk_sla($dev), DOP_WR, $addr, $val)
+        return
     }
+    @ee_op(DOP_WR, $addr, $val)
+}
+
+# Volumes on a 24Cxx use the slotted layout (64 nodes, 256-byte files); the
+# on-chip EEPROM uses the clustered layout (fs/treefs.ik).
+@fs_slotted($dev: u8) -> u8 {
+    ? @dev_driver($dev) == D_AT24 { return 1 }
+    return 0
 }

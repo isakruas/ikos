@@ -1,0 +1,1 @@
+etc/boot tests/disks/post_e7.boot

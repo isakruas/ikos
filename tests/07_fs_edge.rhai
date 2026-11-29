@@ -14,10 +14,7 @@
 // Bench: the kernel image + the same device models the breadboard ships.
 // ---------------------------------------------------------------------------
 build("boot.ik");
-load_device("spi_echo");        // SPI slave that returns mosi+1
-load_device("at24c256");        // 32 KB I2C EEPROM @0x50, 16-bit word addressing
-                                // (what the kernel's DEV_I2C block driver expects,
-                                // so `mount 2` has real backing storage)
+load_device("tests/devices/disk_basic.rhai");   // boot disk: /etc/boot + root volume
 
 // ADC inputs the bench presents (channel -> 10-bit value), injected before the
 // session so `adc <ch>` reads them back. Mirrors a potentiometer on a pin.
@@ -92,10 +89,18 @@ fn has_all(name, raw, list) {
 // ---------------------------------------------------------------------------
 check("kernel reaches the shell prompt", step_until_uart("$ ", 40000000));
 
-// ===== fmt: wipes the whole disk ===========================================
+// The clustered layout lives on the on-chip EEPROM (`ee`): declare it, mount
+// it at /int and run everything below there.
+no_err("declare the on-chip EEPROM", cmd("dev add ee0 ee"));
+no_err("mountpoint", cmd("mkd int"));
+no_err("format it", cmd("fmt ee0"));
+no_err("mount it", cmd("mnt ee0 int"));
+no_err("work in it", cmd("cd int"));
+
+// ===== fmt: wipes the whole volume ===========================================
 no_err("create a file", cmd("new tmp"));
 has("file exists", cmd("ls"), "tmp");
-no_err("fmt wipes everything", cmd("fmt"));
+no_err("fmt wipes everything", cmd("fmt ee0"));
 has("the file is gone after fmt", cmd("cat tmp"), "?");
 
 // ===== empty file ==========================================================
@@ -153,13 +158,14 @@ no_err("cleanup fill frees the pool again", cmd("rm fill"));
 no_err("can create a file again after freeing", cmd("new again"));
 no_err("cleanup again", cmd("rm again"));
 
-// ===== node exhaustion (8 nodes: root + /init + 6 user nodes) ===============
-no_err("clean slate", cmd("fmt"));
+// ===== node exhaustion (8 nodes: root + 7 user nodes) =======================
+no_err("clean slate", cmd("fmt ee0"));
 no_err("n1", cmd("new n1"));
 no_err("n2", cmd("new n2"));
 no_err("n3", cmd("new n3"));
 no_err("n4", cmd("new n4"));
 no_err("n5", cmd("new n5"));
-no_err("n6 fills the node table", cmd("new n6"));
-has("a 7th node errors gracefully (table full)", cmd("new n7"), "?");
+no_err("n6", cmd("new n6"));
+no_err("n7 fills the node table", cmd("new n7"));
+has("an 8th node errors gracefully (table full)", cmd("new n8"), "?");
 no_err("an earlier file is still usable", cmd("cat n1"));

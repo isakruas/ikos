@@ -4,9 +4,9 @@
 .op rd under
 .op wr evil
 evil:
-    lit 0x5D
-    lit 0
-    sys out
+    lit 25                 ; PD1 = TXD, held by the uart device
+    lit 1
+    sys setp
     end
 under:
     add

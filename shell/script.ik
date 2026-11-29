@@ -157,15 +157,15 @@
         @eperr()
         return
     }
-    # set <v> io <name> <op> [a] [b]: store a driver op's result (0 if the op
-    # leaves none); on an error the variable is left unchanged.
+    # set <v> io <dev> <op> [a] [b]: store a device op's result (0 if the op
+    # returns none); on an error the variable is left unchanged.
     ? $expr != 0 {
         ram ptr u8 $e = $expr
         ? *$e == 105 { ? *($e + 1) == 111 { ? *($e + 2) == 32 {
             @_expand($expr + 3, EXPAND)
-            ? @_io_run(EXPAND) == 0 { return }
-            ram mut $v: u16 = 0
-            ? @vm_has_result() == 1 { @vm_result() -> $v }
+            ram mut $v: u16 = @_io_run(EXPAND)
+            ? $io_dev == NODEV { return }
+            ? @dev_has_result() == 0 { 0 -> $v }
             @var_set($vc - 97, $v)
             return
         } } }

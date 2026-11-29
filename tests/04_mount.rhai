@@ -14,8 +14,7 @@
 // Bench: the kernel image + the same device models the breadboard ships.
 // ---------------------------------------------------------------------------
 build("boot.ik");
-load_device("spi_echo");        // SPI slave that returns mosi+1
-load_device("at24c256");        // 32 KB I2C EEPROM @0x50, 16-bit word addressing
+load_device("tests/devices/disk_basic.rhai");   // boot disk: /etc/boot + root volume
                                 // (what the kernel's DEV_I2C block driver expects,
                                 // so `mount 2` has real backing storage)
 
@@ -93,9 +92,22 @@ fn has_all(name, raw, list) {
 check("kernel reaches the shell prompt", step_until_uart("$ ", 40000000));
 
 // ===== mount the external I2C EEPROM volume (DEV_I2C = 2) ===================
-no_err("mountpoint for the external EEPROM", cmd("mkd ext"));
-no_err("format+mount the 24Cxx over TWI/I2C", cmd("mnt 2 /ext"));
-no_err("write a file that lives on the I2C EEPROM", cmd("say i2cfs >> /ext/x"));
-has("read it back over the I2C block driver", cmd("cat /ext/x"), "i2cfs");
-no_err("unmount the external volume", cmd("umnt /ext"));
-no_err("cleanup mountpoint", cmd("rm ext"));
+no_err("declare the on-chip EEPROM", cmd("dev add ee0 ee"));
+no_err("mountpoint for it", cmd("mkd int"));
+no_err("format+mount the on-chip EEPROM", cmd("mnt ee0 /int"));
+no_err("write a file that lives on the on-chip EEPROM", cmd("say eefs >> /int/x"));
+has("read it back through the ee driver", cmd("cat /int/x"), "eefs");
+has("ls shows it under the mountpoint", cmd("ls int"), "x");
+has("the root volume cannot be mounted again", cmd("mnt disk0 /int"), "?");
+has("a device that is not a block device cannot be mounted", cmd("mnt uart0 /int"), "?");
+has("an unknown device cannot be mounted", cmd("mnt nope /int"), "?");
+has("a mounted device cannot be removed", cmd("dev rm ee0"), "?");
+no_err("unmount the on-chip volume", cmd("umnt /int"));
+has("the file is no longer visible", cmd("cat /int/x"), "?");
+no_err("mount it again", cmd("mnt ee0 /int"));
+has("the data survived", cmd("cat /int/x"), "eefs");
+no_err("unmount again", cmd("umnt /int"));
+no_err("remove the device", cmd("dev rm ee0"));
+has("it is gone", cmd("dev"), "uart0");
+check("ee0 no longer listed", !body_of(cmd("dev")).contains("ee0"));
+no_err("cleanup mountpoint", cmd("rm int"));

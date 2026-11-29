@@ -15,22 +15,32 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-# UART console: byte and string output, decimal/hex formatting, line input.
-# Wraps std/uart and std/conv.
-
-# Single output chokepoint. When a command's output is redirected to a file
-# (REDIRECT_MODE != 0) every byte is appended there instead of the UART, so any
-# command's text can be captured without per-command changes. ikOS owns this
-# routing here rather than in std/uart so the shared standard library stays generic.
+# Console: byte and string output, decimal/hex formatting, line input.
+#
+# Single output chokepoint. Output goes to the console device bound by
+# /etc/boot (`con`), or, while a command's output is redirected, to a file
+# (REDIRECT_MODE 1/2) or to a device (`>@dev`, REDIRECT_MODE 3). Before the
+# console is bound (POST) bytes go straight to the USART. Console operations
+# do not record device errors, so a failing console cannot fail a command.
 @putc($c: u8) {
     ram ptr u8 $rm = REDIRECT_MODE
     ? *$rm != 0 {
         ram ptr u8 $rd = REDIRECT_DEV
+        ? *$rm == 3 {
+            @dev_op(*$rd, DOP_WR, $c, 0)
+            return
+        }
         ram ptr u16 $rn = REDIRECT_NODE
         @fs_append_byte(*$rd, *$rn, $c)
         return
     }
-    @uart_send($c)
+    ? $con_dev == NODEV {
+        @uart_send($c)
+        return
+    }
+    1 -> $dev_quiet
+    @dev_op($con_dev, DOP_WR, $c, 0)
+    0 -> $dev_quiet
 }
 
 @puts($s: str ram) {
@@ -99,9 +109,12 @@ const MSG_OK: u8 = 12
 
 # Non-blocking input: returns 1 and writes *$dst if a byte is waiting, else 0.
 @getc_ready($dst: ptr ram u8) -> u8 {
-    ? @uart_available() == 1 {
-        @uart_receive() -> *$dst
-        return 1
-    }
-    return 0
+    ? $con_dev == NODEV { return 0 }
+    1 -> $dev_quiet
+    ram imut $v: u16 = @dev_op($con_dev, DOP_RD, 0, 0)
+    0 -> $dev_quiet
+    ? $v > 0xFF { return 0 }
+    ? @dev_has_result() == 0 { return 0 }
+    ($v & 0xFF) -> *$dst
+    return 1
 }

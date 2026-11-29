@@ -51,6 +51,7 @@
 # Terminate the calling process. Does not return.
 @sys_exit() {
     ram imut $p: u8 = @getpid()
+    @dev_unlock_pid($p)
     ram ptr u8 $st = PROC_STATE
     ST_UNUSED -> *($st + $p)
     @_switch_to_sched($p)

@@ -14,10 +14,7 @@
 // Bench: the kernel image + the same device models the breadboard ships.
 // ---------------------------------------------------------------------------
 build("boot.ik");
-load_device("spi_echo");        // SPI slave that returns mosi+1
-load_device("at24c256");        // 32 KB I2C EEPROM @0x50, 16-bit word addressing
-                                // (what the kernel's DEV_I2C block driver expects,
-                                // so `mount 2` has real backing storage)
+load_device("tests/devices/disk_basic.rhai");   // boot disk: /etc/boot + root volume
 
 // ADC inputs the bench presents (channel -> 10-bit value), injected before the
 // session so `adc <ch>` reads them back. Mirrors a potentiometer on a pin.
@@ -92,19 +89,16 @@ fn has_all(name, raw, list) {
 // ---------------------------------------------------------------------------
 check("kernel reaches the shell prompt", step_until_uart("$ ", 40000000));
 
-// ===== sbi/cbi on the highest bit (bit 7, mask 0x80) =======================
-no_err("clear the scratch byte", cmd("poke 0300 00"));
-no_err("sbi bit 7", cmd("sbi 0300 7"));
-has("bit 7 set -> 80", cmd("peek 0300"), "80");
-no_err("set all bits", cmd("poke 0300 ff"));
-no_err("cbi bit 7", cmd("cbi 0300 7"));
-has("bit 7 cleared -> 7F", cmd("peek 0300"), "7F");
+// ===== peek/poke on a kernel scratch byte (tree's per-depth flags) ========
+no_err("clear the scratch byte", cmd("poke 0302 00"));
+has("reads back 0", cmd("peek 0302"), "0");
+no_err("set all bits", cmd("poke 0302 ff"));
+has("reads back FF", cmd("peek 0302"), "FF");
 
 // ===== missing-argument errors =============================================
-has("sbi without a bit errors", cmd("sbi 0300"), "?");
-has("cbi without a bit errors", cmd("cbi 0300"), "?");
 has("slp without a count errors", cmd("slp"), "?");
-has("poke without a value errors", cmd("poke 0300"), "?");
+has("poke without a value errors", cmd("poke 0302"), "?");
+has("peek without an address errors", cmd("peek"), "?");
 
 // ===== name longer than FS_NAMELEN (8) is truncated, not rejected ==========
 no_err("create a name with 11 chars", cmd("mkd toolongname"));

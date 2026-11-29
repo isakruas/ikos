@@ -32,6 +32,8 @@ The instruction set, header layout and syscall numbers mirror kernel/driver.ik.
 Source syntax (one statement per line, ';' or '#' starts a comment):
 
     .data 2                 data bytes the driver uses (0..8)
+    .class out              device class: chr bus pin blk val (default) out
+    .signed                 rd/ctl results are signed
     .op rd read             entry point of op init|rd|wr|ctl at label `read`
     .equ ADDR 0x48          named constant
     read:                   label (code offset)
@@ -92,9 +94,13 @@ INSNS = {
 
 SYSCALLS = {
     "start": 0, "stop": 1, "tx": 2, "rxa": 3, "rxn": 4, "spi": 5,
-    "in": 6, "out": 7, "sleep": 8, "putc": 9, "putu": 10, "putx": 11,
-    "puti": 12, "adc": 13, "ticks": 14, "fail": 15,
+    "pin": 6, "setp": 7, "sleep": 8, "putc": 9, "putu": 10, "putx": 11,
+    "puti": 12, "adc": 13, "ticks": 14, "fail": 15, "mode": 16,
+    "addr": 17, "par": 18, "claim": 19, "pwm": 20,
 }
+
+# Device classes (kernel/dev.ik C_*), stored in header flags bits 4..6.
+CLASSES = {"chr": 1, "bus": 2, "pin": 3, "blk": 4, "val": 5, "out": 6}
 
 SIZES = {None: 1, "u8": 2, "u16": 3, "data": 2, "label": 2, "sys": 2}
 
@@ -183,7 +189,7 @@ def assemble(src, path):
             if parts[0] in symbols or parts[0] in labels:
                 raise AsmError(f"{where}: '{parts[0]}' defined twice")
             symbols[parts[0]] = evaluate(parts[1], symbols, where)
-        elif head in (".op", ".data"):
+        elif head in (".op", ".data", ".signed", ".class"):
             pass
         elif head in INSNS:
             pc += SIZES[INSNS[head][1]]
@@ -192,6 +198,7 @@ def assemble(src, path):
 
     # Pass 2: directives and code.
     code = bytearray()
+    flags = 0
     for n, head, rest in stmts:
         where = f"{path}:{n}"
         if head in ("label", ".equ"):
@@ -200,6 +207,14 @@ def assemble(src, path):
             data_len = evaluate(rest, symbols, where)
             if not 0 <= data_len <= DATA_MAX:
                 raise AsmError(f"{where}: .data must be 0..{DATA_MAX}")
+            continue
+        if head == ".signed":
+            flags |= 1
+            continue
+        if head == ".class":
+            if rest not in CLASSES:
+                raise AsmError(f"{where}: .class {'|'.join(CLASSES)}")
+            flags = (flags & 0x0F) | (CLASSES[rest] << 4)
             continue
         if head == ".op":
             parts = rest.split()
@@ -264,7 +279,7 @@ def assemble(src, path):
     for name in ("init", "rd", "wr", "ctl"):
         hdr.append(entries.get(name, 0xFF))
     hdr.append(data_len)
-    hdr.append(0)
+    hdr.append(flags)
     assert len(hdr) == HDR
     return bytes(hdr + code)
 

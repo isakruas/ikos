@@ -1,0 +1,2 @@
+etc/boot tests/disks/post_e6.boot
+drv/lm75 drivers/ikd/lm75.ikd

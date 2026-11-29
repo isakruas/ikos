@@ -36,6 +36,8 @@ const I2C_ST_RSTART: u8 = 0x10
 const I2C_ST_SLAW:   u8 = 0x18
 const I2C_ST_DATAW:  u8 = 0x28
 const I2C_ST_SLAR:   u8 = 0x40
+const I2C_ST_RXACK:  u8 = 0x50
+const I2C_ST_RXNACK: u8 = 0x58
 
 const TWCR_INT:   u8 = 0x80      # TWINT
 const TWCR_EA:    u8 = 0x40      # TWEA
@@ -45,9 +47,11 @@ const TWCR_SEND:  u8 = 0x84      # TWINT | TWEN
 const TWCR_EN:    u8 = 0x04      # TWEN
 
 ram mut $i2c_owned: u8 = 0       # a START was issued and no STOP yet
+ram mut $i2c_tmo: u8 = 0         # the last bus step timed out
+ram mut $i2c_twbr: u8 = I2C_TWBR # bit-rate register, set by the device's init
 
 @i2c_init() {
-    I2C_TWBR -> %TWI0_BAUD_REG
+    $i2c_twbr -> %TWI0_BAUD_REG
     %TWI0_STATUS_REG & 0xFC -> %TWI0_STATUS_REG   # prescaler 1
 }
 
@@ -62,11 +66,13 @@ ram mut $i2c_owned: u8 = 0       # a START was issued and no STOP yet
     0 -> %TWI0_CTRL_REG
     TWCR_EN -> %TWI0_CTRL_REG
     0 -> $i2c_owned
+    1 -> $i2c_tmo
     return I2C_TIMEOUT
 }
 
 # START (or repeated START). Returns the status: 0x08 / 0x10 on success.
 @i2c_start() -> u8 {
+    0 -> $i2c_tmo
     ? $i2c_owned == 0 { @i2c_init() }
     TWCR_START -> %TWI0_CTRL_REG
     ram imut $st: u8 = @_i2c_wait()
@@ -116,3 +122,54 @@ ram mut $i2c_rx_st: u8 = 0
 
 # Release the bus if a caller (e.g. a faulted driver op) left it owned.
 @i2c_release() { @i2c_stop() }
+@i2c_timed_out() -> u8 { return $i2c_tmo }
+
+# Built-in driver `i2c` (class bus): the TWI master. Chip drivers (`at24` and
+# the loadable extensions) use the functions above; the device ops below give
+# the shell and scripts raw access for diagnostics.
+#
+#   init       param = SCL in kHz (0 = 50 kHz; 10 .. 400)
+#   rd a       read one byte from the chip at 7-bit address a
+#   wr a b     write byte b to the chip at address a
+#   ctl 0 a    1 if a chip acknowledges address a, else 0
+@_i2c_err() {
+    ? $i2c_tmo == 1 { @dev_fail(E_BUS) } : { @dev_fail(E_NACK) }
+    @i2c_stop()
+}
+
+@i2c_op($op: u8, $a: u16, $b: u16, $par: u16) -> u16 {
+    ram imut $sla: u8 = ($a & 0x7F) * 2
+    switch $op {
+        DOP_INIT -> {
+            ? $par != 0 {
+                ? $par < 10 { @dev_fail(E_ARG) return 0 }
+                ? $par > 400 { @dev_fail(E_ARG) return 0 }
+                (((8000 / $par) - 16) / 2) & 0xFF -> $i2c_twbr
+            }
+            @i2c_init()
+        }
+        DOP_RD -> {
+            ? @i2c_select($sla + 1) == 0 { @_i2c_err() return 0 }
+            ram imut $v: u8 = @i2c_rx(0)
+            ? @i2c_rx_status() != I2C_ST_RXNACK { @_i2c_err() return 0 }
+            @i2c_stop()
+            return @dev_result($v)
+        }
+        DOP_WR -> {
+            ? @i2c_select($sla) == 0 { @_i2c_err() return 0 }
+            ? @i2c_tx($b & 0xFF) != I2C_ST_DATAW { @_i2c_err() return 0 }
+            @i2c_stop()
+        }
+        DOP_CTL -> {
+            ? $a != 0 { @dev_fail(E_NOOP) return 0 }
+            ram mut $p: u16 = 0
+            ? @i2c_select(($b & 0x7F) * 2) == 1 {
+                @i2c_stop()
+                1 -> $p
+            }
+            ? $i2c_tmo == 1 { @dev_fail(E_BUS) return 0 }
+            return @dev_result($p)
+        }
+    }
+    return 0
+}

@@ -81,29 +81,6 @@
     return *$cw
 }
 
-# Append a NUL-terminated string to file $node on the root device, byte by byte.
-@_append_str($node: u16, $s: str ram) {
-    ram ptr u8 $p = $s
-    ram mut $i: u16 = 0
-    loop * {
-        ram imut $c: u8 = *($p + $i)
-        ? $c == 0 { return }
-        @fs_append_byte(DEV_ROOT, $node, $c)
-        $i + 1 -> $i
-    }
-}
-
-# Create the /init boot script with a default line if it is missing. The shell
-# runs /init at every start, so editing it on the EEPROM customises the startup
-# output and can run any commands. Each line is run through the script runner.
-@_seed_init() {
-    ? @fs_resolve("init", 0) != 0xFFFF { return }
-    ram imut $n: u16 = @fs_mknode(DEV_ROOT, 0, "init", FS_FILE)
-    ? $n == 0xFFFF { return }
-    #@_append_str($n, "say ls cd pwd cat mkd new rm cp mv run fmt mnt umnt\n")
-    #@_append_str($n, "say ps say peek poke kill spi i2c adc set if rep up cls\n")
-}
-
 @cmd_ps($arg: u16) {
     ram ptr u8 $st = PROC_STATE
     loop 0..NPROC -> $i {
@@ -497,34 +474,45 @@
     @_tree($loc)
 }
 
-# fmt [dev]   wipe a filesystem and re-create an empty root. No argument formats
-# the internal EEPROM (DEV_ROOT); `fmt 1`/`fmt 2` format another on-chip or the
-# external I2C volume. Use it to clear stale data from the (non-volatile) storage.
+# Block device named by the argument at $p, or NODEV (after printing "?").
+@_blkdev($p: u16) -> u8 {
+    ? $p == 0 { @eperr() return NODEV }
+    ram ptr u8 $n = $p
+    ram imut $d: u8 = @dev_find($n)
+    ? $d == NODEV { @eperr() return NODEV }
+    ? @dev_class($d) != C_BLK { @eperr() return NODEV }
+    return $d
+}
+
+# fmt <dev>   wipe the filesystem on block device <dev> and create an empty
+# root. Formatting the root device also resets the working directory.
 @cmd_fmt($arg: u16) {
-    ram mut $dev: u8 = DEV_ROOT
-    ? $arg != 0 { @atoi($arg) & 0xFF -> $dev }
-    ? @blk_present($dev) == 0 { @eperr() return }
+    ram imut $dev: u8 = @_blkdev($arg)
+    ? $dev == NODEV { return }
     @fs_format($dev)
-    ? $dev == DEV_ROOT {
+    ? $dev == 0 {
         ram ptr u16 $cw = CWD_LOC
         0 -> *$cw
-        @_seed_init()
     }
 }
 
-# mnt <dev> <path>   redirect directory <path> to device <dev> (formats if blank)
+# mnt <dev> <path>   show the filesystem of block device <dev> at directory
+# <path> (formatting it if it holds none).
 @cmd_mount($arg: u16) {
     ? $arg == 0 { @eperr() return }
     ram imut $pa: u16 = @_split($arg)
     ? $pa == 0 { @eperr() return }
-    ram ptr u8 $dp = $arg
-    ram imut $dev: u8 = @atoi($dp) & 0xFF
+    ram imut $dev: u8 = @_blkdev($arg)
+    ? $dev == NODEV { return }
+    ? $dev == 0 { @eperr() return }
     ram imut $loc: u16 = @fs_resolve($pa, @_cwd())
     ? $loc == 0xFFFF { @eperr() return }
     ? @fs_type(@loc_dev($loc), @loc_node($loc)) != FS_DIR { @eperr() return }
-    ? @blk_present($dev) == 0 { @eperr() return }
-    ? @fs_blank($dev) == 1 { @fs_format($dev) }
-    ? @blk_error() != 0 { return }
+    ? @fs_blank($dev) == 1 {
+        ? @dev_err() != 0 { return }
+        @fs_format($dev)
+    }
+    ? @dev_err() != 0 { return }
     ? @mount_add($loc, $dev) == 0 { @eperr() }
 }
 @cmd_umount($arg: u16) {
@@ -600,22 +588,6 @@
     ($val & 0xFF) -> *$m
 }
 
-# sbi/cbi <addr> <bit>   set or clear a single bit of the byte at <addr> via
-# read-modify-write, so the other 7 bits are preserved (e.g. drive one GPIO pin
-# without disturbing the rest of the port). <addr> is hex, <bit> is 0..7.
-@_setclr($arg: u16, $set: u8) {
-    ram imut $barg: u16 = @_split($arg)
-    ? $barg == 0 { @eperr() return }
-    ram imut $addr: u16 = @_hex16($arg)
-    ram imut $bit: u16 = @_hex16($barg)
-    ram mut $mask: u8 = 1
-    loop 0..$bit -> $i { $mask * 2 -> $mask }
-    ram ptr u8 $m = $addr
-    ? $set == 1 { *$m | $mask -> *$m } : { *$m & ~$mask -> *$m }
-}
-@cmd_sbi($arg: u16) { @_setclr($arg, 1) }
-@cmd_cbi($arg: u16) { @_setclr($arg, 0) }
-
 # slp <ticks>   sleep this (shell) process for <ticks> timer ticks, yielding the
 # CPU to other processes meanwhile.
 @cmd_slp($arg: u16) {
@@ -684,65 +656,34 @@
     @nl()
 }
 
-# drv            list resident drivers (slot, name, code bytes)
-# drv ls         list installed drivers (device, name, image bytes)
-# drv ld <name>  load drv/<name> and run its init op
-# drv ul <name>  unload a resident driver
-@cmd_drv($arg: u16) {
-    ? $arg == 0 {
-        @drv_list()
-        return
-    }
-    ram imut $name: u16 = @_split($arg)
-    ram ptr u8 $op = $arg
-    ? $name == 0 {
-        # drv ls: the driver index (installed images)
-        ? *$op == 108 { ? *($op + 1) == 115 { ? *($op + 2) == 0 {
-            @drv_index()
-            return
-        } } }
-        @eperr()
-        return
-    }
-    ? @_streq($op, "ld") == 1 {
-        ? @drv_load($name) == 0xFF {
-            ? @drv_last_fault() != 0 { @_drv_fault(@drv_last_fault()) } : { @eperr() }
-        }
-        return
-    }
-    ? @_streq($op, "ul") == 1 {
-        ram imut $s: u8 = @drv_slot($name)
-        ? $s == 0xFF { @eperr() return }
-        ? @drv_unload($s) == 0 { @eperr() }
-        return
-    }
-    @eperr()
-}
+# drv   the built-in drivers and the extension images on the boot disk.
+@cmd_drv($arg: u16) { @drv_index() }
 
-# io <name> <op> [a] [b]   run op i(nit), r(ead), w(rite) or c(trl) of driver
-# <name>, loading it on first use. A result left by the op is printed
-# (signed if the image is flagged so).
+# io <dev> <op> [a] [b]   run operation <op> of device <dev>: init, rd, wr,
+# ctl, lock or unlock (the first letter is enough). [a] and [b] are numbers
+# ("0x.." hex, else decimal arithmetic as in `set`). A value the operation
+# returns is printed, signed for devices whose driver says so.
 @cmd_io($arg: u16) {
-    ? @_io_run($arg) == 0 { return }
-    ? @vm_has_result() == 1 {
-        ram imut $v: u16 = @vm_result()
-        ? @drv_signed($io_slot) == 1 {
-            ? $v >= 0x8000 {
-                @putc(45)
-                @put_u16(0 - $v)
-                @nl()
-                return
-            }
+    ram imut $v: u16 = @_io_run($arg)
+    ? $io_dev == NODEV { return }
+    ? @dev_has_result() == 0 { return }
+    ? @dev_signed($io_dev) == 1 {
+        ? $v >= 0x8000 {
+            @putc(45)
+            @put_u16(0 - $v)
+            @nl()
+            return
         }
-        @put_u16($v)
-        @nl()
     }
+    @put_u16($v)
+    @nl()
 }
 
-# Parse and run an `io` argument line. Returns 1 on success (result, if any,
-# in @vm_result), 0 after printing the error.
-ram mut $io_slot: u8 = 0
-@_io_run($arg: u16) -> u8 {
+# Parse and run an `io` argument line. Returns the value; $io_dev is NODEV
+# after an error (already printed).
+ram mut $io_dev: u8 = NODEV
+@_io_run($arg: u16) -> u16 {
+    NODEV -> $io_dev
     ? $arg == 0 { @eperr() return 0 }
     ram imut $opp: u16 = @_split($arg)
     ? $opp == 0 { @eperr() return 0 }
@@ -752,38 +693,50 @@ ram mut $io_slot: u8 = 0
     ram ptr u8 $o = $opp
     ram mut $op: u8 = 0xFF
     switch *$o {
-        105 -> { 0 -> $op }     # i
-        114 -> { 1 -> $op }     # r
-        119 -> { 2 -> $op }     # w
-        99  -> { 3 -> $op }     # c
+        105 -> { DOP_INIT -> $op }     # i
+        114 -> { DOP_RD -> $op }       # r
+        119 -> { DOP_WR -> $op }       # w
+        99  -> { DOP_CTL -> $op }      # c
+        108 -> { DOP_LOCK -> $op }     # l
+        117 -> { DOP_UNLOCK -> $op }   # u
     }
     ? $op == 0xFF { @eperr() return 0 }
+    ram ptr u8 $n = $arg
+    ram imut $d: u8 = @dev_find($n)
+    ? $d == NODEV { @eperr() return 0 }
     ram imut $a: u16 = @_num($ap)
     ram imut $b: u16 = @_num($bp)
-    ram imut $s: u8 = @drv_load($arg)
-    ? $s == 0xFF {
-        ? @drv_last_fault() != 0 { @_drv_fault(@drv_last_fault()) } : { @eperr() }
+    @dev_clear()
+    ram imut $v: u16 = @dev_op($d, $op, $a, $b)
+    ram imut $e: u8 = @dev_err()
+    ? $e != 0 {
+        @_drv_fault($e)
+        @dev_clear()
         return 0
     }
-    $s -> $io_slot
-    ram imut $rc: u8 = @vm_call($s, $op, $a, $b)
-    ? $rc == VM_NOOP { @eperr() return 0 }
-    ? $rc != 0 { @_drv_fault($rc) return 0 }
-    return 1
+    $d -> $io_dev
+    return $v
 }
 
-# Run one top-level command line, then report a storage failure it caused as
-# "!io <dev>" (see fs/block.ik).
-@cmd_line($line: u16) {
-    @blk_clear()
-    @cmd_exec($line)
-    ram imut $e: u8 = @blk_error()
+# Report a device failure left by the command just run as "!io <dev> <code>".
+@cmd_report() {
+    ram imut $e: u8 = @dev_err()
     ? $e != 0 {
         @putm(MSG_IO)
-        @put_u16($e - 1)
+        ram imut $d: u8 = @dev_errdev()
+        ? $d == BOOTDEV { @putc(63) } : { @dev_putname($d) }
+        @putc(32)
+        @put_u16($e)
         @nl()
-        @blk_clear()
+        @dev_clear()
     }
+}
+
+# Run one top-level command line, then report a device failure it caused.
+@cmd_line($line: u16) {
+    @dev_clear()
+    @cmd_exec($line)
+    @cmd_report()
 }
 
 @bg_run() {
@@ -823,29 +776,6 @@ ram mut $io_slot: u8 = 0
         }
         $k + 1 -> $k
     }
-}
-
-# Parse and dispatch one command.
-# Index of the shell command named $cmd, or 0xFF. The names live in flash,
-# NUL separated and terminated by an empty name; a name's position is its case
-# number in the dispatch in @cmd_exec.
-@_cmd_index($cmd: ptr ram u8) -> u8 {
-    flash str $CMD_NAMES = "set\x00if\x00rep\x00ps\x00up\x00cls\x00say\x00pwd\x00cd\x00ls\x00mkd\x00new\x00cat\x00rm\x00cp\x00mv\x00fmt\x00mnt\x00umnt\x00run\x00peek\x00poke\x00sbi\x00cbi\x00slp\x00spi\x00i2c\x00adc\x00kill\x00hex\x00drv\x00io\x00\x00"
-    ram mut $pos: u16 = 0
-    loop 0..64 -> $idx {
-        ? $CMD_NAMES[$pos] == 0 { return 0xFF }
-        ram mut $eq: u8 = 1
-        ram mut $i: u16 = 0
-        loop 0..16 -> $k {
-            ram imut $t: u8 = $CMD_NAMES[$pos + $i]
-            ? $t != *($cmd + $i) { 0 -> $eq }
-            $i + 1 -> $i
-            ? $t == 0 { 16 -> $k }
-        }
-        ? $eq == 1 { return $idx & 0xFF }
-        $pos + $i -> $pos
-    }
-    return 0xFF
 }
 
 @cmd_exec($line: u16) {
@@ -897,6 +827,19 @@ ram mut $io_slot: u8 = 0
             }
         }
 
+        ram ptr u8 $rm = REDIRECT_MODE
+        ram ptr u8 $rd = REDIRECT_DEV
+        # `>@dev`: output goes to a device (written byte by byte with wr)
+        ? *($p + $fn) == 64 {
+            ram imut $tgt: u8 = @dev_find($p + $fn + 1)
+            ? $tgt == NODEV { @eperr() return }
+            3 -> *$rm
+            $tgt -> *$rd
+            @_cmd_dispatch($line)
+            0 -> *$rm
+            return
+        }
+
         # Resolve or create the file
         ram imut $loc: u16 = @_open_file($p + $fn)
         ? $loc == 0xFFFF { @eperr() return }
@@ -907,8 +850,6 @@ ram mut $io_slot: u8 = 0
         }
 
         # Set redirection globals
-        ram ptr u8 $rm = REDIRECT_MODE
-        ram ptr u8 $rd = REDIRECT_DEV
         ram ptr u16 $rn = REDIRECT_NODE
         $redir_mode -> *$rm
         @loc_dev($loc) -> *$rd
@@ -931,7 +872,7 @@ ram mut $io_slot: u8 = 0
     ram ptr u8 $cmd = $line
     ? *$cmd == 0 { return }
     ram imut $raw: u16 = @_split($line)
-    ram imut $ci: u8 = @_cmd_index($cmd)
+    ram imut $ci: u8 = @nt_find(NT_CMD, $cmd)
     ? $ci == 0xFF { @eperr() return }
     # Commands are called through a function pointer, so each keeps its own
     # stack frame instead of being merged into this one.
@@ -968,16 +909,14 @@ ram mut $io_slot: u8 = 0
         19 -> { &@cmd_run -> $f }
         20 -> { &@cmd_peek -> $f }
         21 -> { &@cmd_poke -> $f }
-        22 -> { &@cmd_sbi -> $f }
-        23 -> { &@cmd_cbi -> $f }
-        24 -> { &@cmd_slp -> $f }
-        25 -> { &@cmd_spi -> $f }
-        26 -> { &@cmd_i2c -> $f }
-        27 -> { &@cmd_adc -> $f }
-        28 -> { &@cmd_kill -> $f }
-        29 -> { &@cmd_hex -> $f }
-        30 -> { &@cmd_drv -> $f }
-        31 -> { &@cmd_io -> $f }
+        22 -> { &@cmd_slp -> $f }
+        23 -> { &@cmd_kill -> $f }
+        24 -> { &@cmd_hex -> $f }
+        25 -> { &@cmd_drv -> $f }
+        26 -> { &@cmd_io -> $f }
+        27 -> { &@cmd_dev -> $f }
+        28 -> { &@cmd_con -> $f }
+        29 -> { &@cmd_setup -> $f }
     }
     @$f($arg)
 }

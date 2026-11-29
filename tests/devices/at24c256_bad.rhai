@@ -3,7 +3,7 @@
 // keeps file data on the external volume) no longer accepts writes. Address
 // and word-address bytes are ACKed everywhere; a data byte aimed at the failed
 // region is NACKed and not stored. Reads work everywhere.
-fn meta() { #{ name: "AT24C256 EEPROM 0x50 (failed upper array)", bus: "i2c", address: 0x50 } }
+fn meta() { #{ name: "AT24C256 EEPROM 0x51 (failed upper array)", bus: "i2c", address: 0x51 } }
 
 fn init() {
     let m = blob();
@@ -12,7 +12,7 @@ fn init() {
 }
 
 fn i2c_address(addr, read) {
-    if addr != 0x50 || this.busy > 0 {
+    if addr != 0x51 || this.busy > 0 {
         return false;
     }
     if !read {

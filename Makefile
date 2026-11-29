@@ -19,7 +19,7 @@ LIMIT               ?= 4000000
 
 # Loadable drivers (tools/ikdasm.py) and the tests that embed their install lines.
 DRIVERS      = $(wildcard drivers/ikd/*.s tests/ikd/*.s)
-DRIVER_TESTS = tests/09_drivers.rhai tests/10_drivers_signed.rhai tests/11_bus_faults.rhai
+DRIVER_TESTS = tests/09_drivers.rhai
 
 all: build
 

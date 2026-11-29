@@ -1,100 +1,97 @@
-; LM75 temperature sensor, I2C address 0x48 (ikOS loadable driver).
+; LM75 temperature sensor on an i2c bus (ikOS extension driver).
 ;
-;   io lm75 r      print the temperature in 0.5 degC steps, e.g. "25.5"
-;   io lm75 w <v>  write <v> to the configuration register
+;   dev temp lm75 i2c0 48     declare it (address in hex)
+;   io temp rd                temperature in tenths of a degree C, signed
+;                             (resolution 0.5 C: 255 = 25.5 C, -55 = -5.5 C)
+;   io temp wr <v>            write <v> to the configuration register
 ;
-; Every bus step is checked; if the sensor does not acknowledge, the op ends
-; with fault 11 (device error).
+; init checks that the chip acknowledges its address. Every bus step is
+; checked against its TWSR status; a step that fails ends the operation with
+; fault 11 (device error) after releasing the bus.
 
-.equ ADDR    0x48
-.equ SLA_W   ADDR*2
-.equ SLA_R   ADDR*2+1
-.equ ST_START 0x08         ; TWSR: START sent
-.equ ST_RSTART 0x10        ; TWSR: repeated START sent
-.equ ST_SLAW 0x18          ; TWSR: SLA+W sent, ACK received
-.equ ST_DATA 0x28          ; TWSR: data byte sent, ACK received
-.equ ST_SLAR 0x40          ; TWSR: SLA+R sent, ACK received
-
+.class val
+.signed
+.op init probe
 .op rd read
 .op wr config
 
+.equ ST_START  0x08         ; TWSR: START sent
+.equ ST_RSTART 0x10         ; TWSR: repeated START sent
+.equ ST_SLAW   0x18         ; TWSR: SLA+W sent, ACK received
+.equ ST_DATA   0x28         ; TWSR: data byte sent, ACK received
+.equ ST_SLAR   0x40         ; TWSR: SLA+R sent, ACK received (= ST_SLAW + 0x28)
+
+probe:
+    lit 0
+    call select
+    sys stop
+    end
+
 read:
-    sys start
-    lit ST_START
-    call expect
-    lit SLA_W
-    sys tx
-    lit ST_SLAW
-    call expect
-    lit 0                  ; pointer register -> temperature
-    sys tx
-    lit ST_DATA
-    call expect
-    sys start              ; repeated start, then read two bytes
-    lit ST_RSTART
-    call expect
-    lit SLA_R
-    sys tx
-    lit ST_SLAR
-    call expect
-    sys rxa                ; [msb]
-    sys rxn                ; [msb lsb]
+    lit 0
+    call select
+    lit 0                   ; pointer register -> temperature
+    call txok
+    lit 1
+    call select             ; repeated START, read two bytes
+    sys rxa                 ; [msb]
+    sys rxn                 ; [msb lsb]
     sys stop
     lit 7
-    shr                    ; [msb half]
+    shr                     ; [msb half]
     swap
-    sex                    ; [half msb_signed]
+    sex                     ; [half msb_signed]
     lit 1
     shl
-    or                     ; [t2]  temperature in half degrees, signed
-    dup
-    lit16 0x8000
-    and
-    jz positive
-    lit '-'
-    sys putc
-    lit 0
-    swap
-    sub                    ; [-t2]
-positive:
-    dup
-    lit 1
-    shr
-    sys putu               ; whole degrees
-    lit '.'
-    sys putc
-    lit 1
-    and
+    or                      ; [t2]  half degrees, signed
     lit 5
-    mul
-    sys putu               ; tenths: 0 or 5
-    lit 10
-    sys putc
+    mul                     ; [t10] tenths of a degree
     end
 
 config:
-    sys start
-    lit ST_START
-    call expect
-    lit SLA_W
-    sys tx
-    lit ST_SLAW
-    call expect
-    lit 1                  ; pointer register -> configuration
-    sys tx
-    lit ST_DATA
-    call expect
+    lit 0
+    call select
+    lit 1                   ; pointer register -> configuration
+    call txok
     arga
-    sys tx
-    lit ST_DATA
-    call expect
+    call txok
     sys stop
     end
 
-; [status wanted] -> []; ends the op with a device error unless they match.
-expect:
+; [rw] -> []  START (or repeated START) and SLA+rw, both acknowledged.
+select:
+    sys start               ; [rw st]
+    dup
+    lit ST_START
     eq
-    jz nodev
+    swap
+    lit ST_RSTART
+    eq
+    or
+    jz fail                 ; [rw]
+    dup
+    sys addr
+    lit 2
+    mul
+    add                     ; [rw sla]
+    sys tx                  ; [rw st]
+    swap
+    lit ST_SLAR-ST_SLAW
+    mul
+    lit ST_SLAW
+    add                     ; [st want]
+    eq
+    jz fail
     ret
-nodev:
+
+; [v] -> []  send a data byte, acknowledged.
+txok:
+    sys tx
+    lit ST_DATA
+    eq
+    jz fail
+    ret
+
+fail:
+    sys stop
     sys fail

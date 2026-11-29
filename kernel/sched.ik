@@ -145,6 +145,7 @@ const STK_MARGIN: u16 = 96
 
 # Force a process to UNUSED (used by `kill`).
 @proc_kill($pid: u8) {
+    @dev_unlock_pid($pid)
     ram ptr u8 $st = PROC_STATE
     ST_UNUSED -> *($st + $pid)
 }

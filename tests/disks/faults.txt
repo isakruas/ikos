@@ -1,0 +1,3 @@
+etc/boot tests/disks/faults.boot
+drv/lm75 drivers/ikd/lm75.ikd
+drv/pcf8574 drivers/ikd/pcf8574.ikd
