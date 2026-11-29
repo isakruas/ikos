@@ -44,111 +44,109 @@ Variables, arithmetic and conditionals
 GPIO from the shell
 ===================
 
-Registers are addressed directly (see :doc:`/reference/config`). ``sbi`` / ``cbi``
-flip one bit without disturbing the rest of the port; ``poke`` writes a whole
-byte.
+Pins are numbered ``port * 8 + bit`` (PB0 = 8, PD6 = 30).
 
 .. code-block:: text
 
-   /$ sbi 0x37 0     # DDRB bit0 = output
-   /$ sbi 0x38 0     # PB0 high
-   /$ cbi 0x38 0     # PB0 low
-   /$ peek 0x36      # read PINB (the input levels)
-   01
+   /$ io gpio ctl 2 8    # PB0 = output
+   /$ io gpio wr 8 1     # PB0 high
+   /$ io gpio ctl 3 8    # toggle it
+   /$ io gpio ctl 1 18   # PC2 = input with pull-up
+   /$ io gpio rd 18      # 1 while released
+   1
 
 Reading an analog input
 =======================
 
 .. code-block:: text
 
-   /$ adc 0          # one conversion on channel 0
-   512
-   /$ peek 0x25      # ADCH after the conversion (512 = 0x0200)
-   2
+   /$ io adc0 rd 1       # one conversion on channel 1
+   700
 
-Startup customisation with /init
-================================
+A sensor driving an output
+==========================
 
-The kernel runs ``/init`` automatically at boot, as a background-capable script
-(one command per line). Because the storage is non-volatile EEPROM, edits
-persist across resets. Build it from the shell by redirecting ``say`` into it::
+An LM75 at ``0x48`` and a PCF8574 at ``0x20`` on ``i2c0``; both drivers are on
+the default disk.
 
-   /$ say sbi 0x37 0   >> /init
-   /$ say say booted   >> /init
-   /$ cat /init
-   sbi 0x37 0
+.. code-block:: text
+
+   /$ dev add temp lm75 i2c0 48
+   /$ dev add out pcf8574 i2c0 20
+   /$ io temp rd
+   305
+   /$ say set t io temp rd       > hot
+   /$ say if \$t gt 300 io out wr 1 >> hot
+   /$ run hot
+
+``\$t`` keeps the ``$`` in the file so the variable is read when the script
+runs, not when it is written. Put the two ``dev`` lines in ``/etc/boot`` to have
+the devices at every boot.
+
+Startup customisation
+=====================
+
+``/etc/boot`` can end with ``run <path>``, a script that runs before the first
+prompt. Because the disk is non-volatile, edits persist across resets:
+
+.. code-block:: text
+
+   /$ say say booted >> /etc/rc
+   /$ say run etc/rc >> /etc/boot
+   /$ cat /etc/rc
    say booted
-   /$ run init          # run it now (also runs at every boot)
-   booted
 
-``/init`` is the integration hook: put any commands there to set pin states,
-launch background jobs, print a banner, mount a volume, and so on. To start
-over, ``fmt`` wipes the disk and re-creates an empty ``/init``.
+Use it to set pins, start background jobs, mount a volume or print a banner.
 
 Blinking an LED in the background
 =================================
 
-A script runs once, top to bottom — there is no infinite loop keyword — but a
-script can **re-launch itself** as a background process, and ``slp`` yields the
-CPU so the shell stays responsive. That gives a continuous blinker on **PB0**.
+A script runs once, top to bottom, but it can **re-launch itself** as a
+background process, and ``slp`` yields the CPU so the shell stays responsive.
+That gives a continuous blinker on **PB0**.
 
 ``/blink`` (one blink, then re-launch itself)::
 
-   /$ say sbi 0x38 0     >> /blink
+   /$ say io gpio wr 8 1 >> /blink
    /$ say slp 20         >> /blink
-   /$ say cbi 0x38 0     >> /blink
+   /$ say io gpio wr 8 0 >> /blink
    /$ say slp 20         >> /blink
    /$ say run /blink &   >> /blink
 
-``/init`` (make PB0 an output, launch the blinker in the background)::
+``/etc/rc`` (make PB0 an output, launch the blinker in the background)::
 
-   /$ say sbi 0x37 0     >> /init
-   /$ say run /blink &   >> /init
+   /$ say io gpio ctl 2 8 >> /etc/rc
+   /$ say run /blink &    >> /etc/rc
 
-Reboot (or ``run init``) and PB0 blinks forever while the shell keeps working.
-``slp 20`` is ~20 ticks (~0.25 s at the default 8 MHz / prescaler-1024 timer);
-raise it to blink slower. To stop, ``fmt`` or re-create ``/blink`` without the
-trailing ``run /blink &``.
+``slp 20`` is ~20 ticks (~0.25 s at the default 8 MHz / prescaler-1024 timer).
+To stop, ``kill`` its pid (``ps``) or re-create ``/blink`` without the trailing
+``run /blink &``.
 
 .. note::
 
    The ``&`` is what makes ``run /blink`` background. Without it the boot would
    block forever inside the blinker and the shell would never appear.
 
-Running scripts from external EEPROM
-====================================
+Displays
+========
 
-``/init`` itself must live on the internal disk (it runs before any mount), but
-it can mount the external I2C EEPROM and run a script from there — handy because
-the external device survives reflashing the firmware and holds far more.
+.. code-block:: text
 
-``/init`` (internal)::
-
-   sbi 0x37 0
-   mnt 2 /ext
-   run /ext/blink &
-
-Create ``/ext/blink`` once, after mounting::
-
-   /$ mnt 2 /ext
-   /$ say sbi 0x38 0     >> /ext/blink
-   /$ say slp 20         >> /ext/blink
-   /$ say cbi 0x38 0     >> /ext/blink
-   /$ say slp 20         >> /ext/blink
-   /$ say run /ext/blink & >> /ext/blink
-
-``mnt`` only formats the volume when it is blank, so an existing ``/ext/blink``
-is left intact across reboots. The external EEPROM is slower (TWI, byte by byte)
-than the internal one.
+   /$ dev add lcd hd44780 i2c0 27
+   /$ say Hello >@lcd            # row 1, then the newline moves to row 2
+   /$ io lcd ctl 0               # clear
+   /$ dev add tft st7789 spi0 9 11
+   /$ io tft ctl 2 3             # cell column 2, row 3
+   /$ io tft wr 0xF800           # fill it red
 
 Serial buses
 ============
 
 .. code-block:: text
 
-   /$ spi 41         # full-duplex transfer of 0x41
-   0x42
-   /$ i2c w 50 05    # write byte 0x05 to I2C address 0x50
-   ok
-   /$ i2c r 50       # read one byte from 0x50
-   0x..
+   /$ io spi0 rd 0x41      # SPI exchange of 0x41
+   66
+   /$ io i2c0 ctl 0 0x48   # does a chip answer at 0x48?
+   1
+   /$ io i2c0 rd 0x48      # one byte from it
+   25

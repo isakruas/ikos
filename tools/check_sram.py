@@ -21,7 +21,7 @@
 The compiler places file-scope variables (and SRAM string literals) from the
 bottom of SRAM upward; kernel/memory.ik places kernel state from BSS_BASE
 upward. Reads the `SRAM_BYTES=` line of `ik8b build --report`, the `target`
-line of boot.ik and BSS_BASE from kernel/memory.ik, and fails if the two
+line of boot.ik and that target's BSS_BASE from kernel/memory.ik, and fails if the two
 regions overlap.
 
     tools/check_sram.py build/report.txt boot.ik
@@ -52,9 +52,12 @@ def main(argv):
         return 1
     mem = os.path.join(os.path.dirname(os.path.abspath(boot)), "kernel", "memory.ik")
     with open(mem) as f:
-        b = re.search(r"^const BSS_BASE:\s*u16\s*=\s*(0x[0-9A-Fa-f]+)", f.read(), re.M)
+        text = f.read()
+    # The map is a `? target == <t> { ... }` block per target.
+    blk = re.search(r"^\? target == " + re.escape(target) + r" \{\n(.*?)^\}", text, re.M | re.S)
+    b = re.search(r"^\s*const BSS_BASE:\s*u16\s*=\s*(0x[0-9A-Fa-f]+)", blk.group(1) if blk else "", re.M)
     if not b:
-        print(f"check_sram: no BSS_BASE in {mem}", file=sys.stderr)
+        print(f"check_sram: no BSS_BASE for {target} in {mem}", file=sys.stderr)
         return 1
     kstate = int(b.group(1), 16)
     end = SRAM_START[target] + int(m.group(1))

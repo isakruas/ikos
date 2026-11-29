@@ -3,25 +3,27 @@ Storage and mounting
 =======================
 
 The filesystem is a directory tree stored on a block device. ``mnt`` grafts one
-device's tree onto a directory of another so paths can cross between them. File
-data is allocated dynamically from a shared cluster pool, so a file grows to
-whatever free space allows (see :doc:`/internals/memory` for the on-disk layout).
+device's tree onto a directory of another so paths can cross between them. The
+on-disk layouts are in :doc:`/internals/memory`.
 
 Devices
 =======
 
-============ =========================================== =====================
-Device       Backing store                               Capacity
-============ =========================================== =====================
-``0``        on-chip EEPROM (the root fs, whole 1 KB)    8 nodes, up to ~832 B/file
-``2``        external I2C EEPROM (24Cxx) at ``0x50``     64 nodes, 256 B/file
-============ =========================================== =====================
+A filesystem lives on a device of class ``blk`` (:doc:`drivers`):
 
-Device 0 is the on-chip EEPROM and is mounted at ``/`` automatically. It is
-small — **eight nodes total**: the root directory plus seven files or
-directories. Device 2 lives on a real 24Cxx part wired to the TWI/I2C bus,
-addressed with a 16-bit word address; it is non-volatile across firmware
-reflashes and far larger.
+=================================== ====================== ==========================
+Device                              Driver                 Capacity
+=================================== ====================== ==========================
+the boot disk (``disk0``)           ``at24``, a 24Cxx      64 nodes, 256 B per file
+the on-chip EEPROM                  ``ee``                 8 nodes, files up to 816 B
+=================================== ====================== ==========================
+
+The root filesystem ``/`` is the boot disk unless ``/etc/boot`` names another
+device with ``fs``. The disk is prepared on the host (``make disks`` builds the
+default one from ``disk/default.txt``) and holds ``/etc/boot`` and the
+extension drivers in ``/drv``. Any other ``blk`` device can be declared and
+mounted: a second 24Cxx (``dev d1 at24 i2c0 51``) or the on-chip EEPROM
+(``dev ee0 ee``).
 
 Files and directories
 =====================
@@ -50,16 +52,16 @@ appear at ``<path>``. ``umnt <path>`` detaches it.
 
 .. code-block:: text
 
+   $ dev add ee0 ee
    $ mkd ext
-   $ mnt 2 /ext         # the external EEPROM now appears under /ext
+   $ mnt ee0 /ext       # the on-chip EEPROM now appears under /ext
    $ say data >> /ext/note
    $ cat /ext/note
    data
    $ umnt /ext          # /ext is an empty directory again
-   $ mnt 2 /ext         # remount: the data is still on the device
+   $ mnt ee0 /ext       # remount: the data is still on the device
    $ cat /ext/note
    data
 
 Data written through a mount point lives on the mounted device and persists
-across ``umnt``/``mnt`` — and, for the external EEPROM, across reflashing the
-firmware.
+across ``umnt``/``mnt`` and across reflashing the firmware.

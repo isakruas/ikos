@@ -4,8 +4,8 @@ Configuration & register maps
 
 ``config.ik`` holds the few build-time constants the kernel depends on. Most are
 pre-computed numbers (clock speed, the UART divisor); this page is the lookup
-table for choosing them, plus the hardware register addresses you reference from
-the shell with ``peek`` / ``poke`` / ``sbi`` / ``cbi``.
+table for choosing them, plus the hardware register addresses you can inspect
+with ``peek``.
 
 config.ik
 =========
@@ -60,7 +60,8 @@ GPIO port registers (ATmega32)
 ==============================
 
 Each port has three registers, addressed in the data space (what ``peek`` /
-``poke`` / ``sbi`` / ``cbi`` take):
+``poke`` take). The ``gpio`` device drives them; pin ``n`` of the ``gpio``
+device is port ``n / 8`` (A = 0), bit ``n % 8``.
 
 * ``DDRx`` — direction: bit = 1 makes the pin an **output**, 0 an input.
 * ``PORTx`` — output value when an output; the **pull-up** when an input.
@@ -75,14 +76,12 @@ C        ``0x33``  ``0x34``  ``0x35``
 D        ``0x30``  ``0x31``  ``0x32``
 ======== ========= ========= =========
 
-So ``0x38`` is ``PORTB`` and ``0x37`` is ``DDRB``. To drive **PB0** high::
+So ``0x38`` is ``PORTB`` and ``0x37`` is ``DDRB``. To drive **PB0** (pin 8)
+high and check the registers::
 
-   sbi 0x37 0      # DDRB bit 0 = output
-   sbi 0x38 0      # PORTB bit 0 = 1  (PB0 high)
-   cbi 0x38 0      # PORTB bit 0 = 0  (PB0 low)
-
-To read an input pin, configure it (``cbi`` its ``DDRx`` bit, optionally ``sbi``
-its ``PORTx`` bit for the pull-up) and ``peek`` the ``PINx`` register.
+   io gpio wr 8 1  # DDRB bit 0 = 1 (output), PORTB bit 0 = 1
+   peek 0x38       # PORTB
+   1
 
 Other useful registers (ATmega32)
 =================================
@@ -97,4 +96,4 @@ Register    Address   Notes
 ``UDR``     ``0x2C``  USART data register
 =========== ========= ===================================================
 
-The :doc:`/reference/examples` page shows these registers used from the shell.
+

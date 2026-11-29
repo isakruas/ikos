@@ -5,9 +5,32 @@ Glossary
 .. glossary::
 
    block device
-      A flat, byte-addressable backing store the filesystem runs on. ikOS has
-      two: device 0, the whole on-chip EEPROM (the root filesystem), and
-      device 2, an external I2C EEPROM.
+      A device of class ``blk``: byte-addressable storage a filesystem can live
+      on. The boot disk (a 24Cxx on I2C, driver ``at24``) and the on-chip
+      EEPROM (driver ``ee``).
+
+   boot disk
+      The 24Cxx EEPROM the kernel reads at reset. It holds ``/etc/boot`` and
+      the extension drivers in ``/drv``; its address is in the setup area.
+
+   built-in driver
+      A driver compiled into the kernel for a peripheral inside the
+      microcontroller (USART, TWI, SPI, GPIO, ADC, timers, comparator,
+      external interrupts, on-chip EEPROM).
+
+   device
+      A named instance of a driver with its bus, address and parameter,
+      declared in ``/etc/boot`` or with ``dev add``. All hardware access goes
+      through a device.
+
+   extension driver
+      A bytecode image ``/drv/<name>`` on the boot disk for a chip outside the
+      microcontroller, run by the kernel's interpreter. Adding one needs no
+      kernel rebuild.
+
+   POST
+      The power-on self test: the checks the kernel runs at reset before it
+      starts the shell. A failure prints ``POST E<n> ...`` and halts.
 
    cooperative scheduling
       A process keeps the CPU until it voluntarily yields (waits for input,
@@ -24,8 +47,7 @@ Glossary
 
    node
       A fixed-size filesystem record: a file or a directory. A device has a
-      fixed number of nodes (8 on the on-chip device, 64 on the external
-      EEPROM).
+      fixed number of nodes (8 on the on-chip EEPROM, 64 on a 24Cxx).
 
    process slot
       One of the ``NPROC`` (3) entries in the process table. The shell occupies
@@ -33,7 +55,7 @@ Glossary
 
    redirection
       Sending a command's output to a file with ``>`` (overwrite) or ``>>``
-      (append) instead of to the UART.
+      (append), or to a device with ``>@dev``, instead of to the console.
 
    tick
       One Timer0 compare-match interrupt. Ticks drive ``up`` and time-based

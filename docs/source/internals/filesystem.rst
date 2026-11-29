@@ -9,13 +9,14 @@ The filesystem is three layers: a **block** device abstraction
 Block devices
 =============
 
-``fs/block.ik`` exposes byte read/write to two devices and hides where the
-bytes actually live:
-
-* device **0** is the whole 1 KB on-chip EEPROM (the root filesystem), reached
-  with ``@eeprom_read`` / ``@eeprom_write``;
-* device **2** is an external 24Cxx I2C EEPROM at ``0x50``, reached over the TWI
-  bus with a 16-bit word address.
+``fs/block.ik`` reads and writes bytes of a ``blk`` device from the device
+table (:doc:`drivers`): a 24Cxx on the TWI bus (driver ``at24``, two-byte word
+address, ACK polling after each write) or the on-chip EEPROM (driver ``ee``,
+its first 1008 bytes). ``$dev`` is a device index; the root filesystem is index
+0 and the boot disk is reachable as ``BOOTDEV`` before the table exists. The
+filesystem calls the two built-in block drivers directly rather than through
+``@dev_op``, because a disk read can happen inside a device operation (an
+extension image being read) and the direct call keeps that nesting shallow.
 
 .. function:: @blk_read($dev: u8, $addr: u16) -> u8
 
@@ -28,18 +29,18 @@ bytes actually live:
 On-disk layout
 ==============
 
-Each device holds a flat array of fixed-size **nodes**, then a **FAT**, then a
-pool of fixed-size data **clusters**. A node is ``FS_NODESZ`` (16) bytes: a type
+Each device holds a flat array of fixed-size **nodes** followed by the file
+data. A node is ``FS_NODESZ`` (16) bytes: a type
 byte (free / file / directory), a parent node index, a 16-bit length, an 8-byte
 name (``FS_NAMELEN``), and the index of the file's first cluster. Node 0 is the
 device's root directory.
 
-File data is **allocated dynamically**: a file is a chain of clusters threaded
-through the FAT (one next-pointer byte per cluster, ``0xFF`` free, ``0xFE``
-end-of-chain), so a file grows to whatever free space allows instead of a fixed
-slot. The internal volume holds 8 nodes and 52 sixteen-byte clusters (files up
-to ~832 B); the external EEPROM holds 64 nodes with fixed 256-byte slots. The
-exact byte ranges are in :doc:`memory`.
+A 24Cxx holds 64 nodes, each with a fixed 256-byte data slot. On the on-chip
+EEPROM file data is **allocated dynamically**: a file is a chain of clusters
+threaded through a FAT (one next-pointer byte per cluster, ``0xFF`` free,
+``0xFE`` end-of-chain), so a file grows to whatever free space allows; it holds
+8 nodes and 51 sixteen-byte clusters (files up to 816 B). The exact byte ranges
+are in :doc:`memory`.
 
 .. function:: @fs_format($dev: u8)
 
@@ -89,4 +90,5 @@ Output redirection (``>`` / ``>>``) resolves the target path, creating the file
 if needed on the resolved device, and stores the destination device and node in
 ``REDIRECT_DEV`` / ``REDIRECT_NODE``. While redirection is active every console
 byte is appended to that file via ``@fs_append_byte`` instead of going to the
-UART.
+console device. ``>@<dev>`` instead stores a device index and sends each byte
+to it with ``wr``.

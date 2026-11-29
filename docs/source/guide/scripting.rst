@@ -73,6 +73,19 @@ Loops
    hi
    hi
 
+Device values
+=============
+
+``set <v> io <dev> <op> [a] [b]`` stores the value a device operation returns
+(0 if it returns none); on an error the variable is left unchanged and the
+error is printed. With ``if`` this turns a sensor reading into an action:
+
+.. code-block:: text
+
+   $ set t io temp rd             # 25.0 C reads as 250
+   $ if $t gt 300 io fan wr 1
+   $ say $t >@lcd                 # print on a chr device
+
 Building and running a script
 =============================
 
@@ -80,10 +93,10 @@ Write the script with redirection, then ``run`` it:
 
 .. code-block:: text
 
-   $ say sbi 0x37 5 >> flash      # PB5 = output
-   $ say sbi 0x38 5 >> flash      # PB5 high
+   $ say io gpio ctl 2 8 >> flash # PB0 = output
+   $ say io gpio wr 8 1 >> flash  # PB0 high
    $ say slp 20 >> flash          # wait ~0.25 s
-   $ say cbi 0x38 5 >> flash      # PB5 low
+   $ say io gpio wr 8 0 >> flash  # PB0 low
    $ run flash
 
 A script's effects persist: a ``set`` inside the script updates the same
@@ -93,5 +106,5 @@ Limits
 ======
 
 * Lines are at most 62 characters.
-* Scripts run **one level deep**: a ``run`` or a nested ``rep`` inside a
-  running script is not re-entered.
+* A script may ``run`` another script while the process has stack room for
+  another level; past that, ``run`` prints ``?``.
