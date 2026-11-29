@@ -108,6 +108,8 @@ has("spi_echo returns mosi+1 = 0x42", cmd("spi 41"), "0x42");
 has("0x00 -> 0x01 (hex unpadded)", cmd("spi 00"), "0x1");
 has("at24c256 ACKs the write", cmd("i2c w 50 05"), "ok");
 has("I2C read returns a byte", cmd("i2c r 50"), "0x");
+has("write to an address nobody ACKs errors", cmd("i2c w 30 01"), "?");
+has("read from an address nobody ACKs errors", cmd("i2c r 30"), "?");
 // observe the MOSI side too: the MCU must have shifted out the byte we asked for
 spi_mosi();                                                  // drain prior traffic
 let spi_reply = cmd("spi 41");

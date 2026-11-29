@@ -47,38 +47,37 @@
 
 # i2c w <addr> <byte>   write one byte
 # i2c r <addr>          read one byte
+# Errors (`?`) when the slave does not acknowledge its address or the byte.
 @cmd_i2c($arg: u16) {
     ? $arg == 0 { @eperr() return }
     ram imut $r1: u16 = @_split($arg)
     ? $r1 == 0 { @eperr() return }
-    @twi_init(72)
     ram ptr u8 $op = $arg
     ram imut $r2: u16 = @_split($r1)
     ram ptr u8 $ap = $r1
-    ram imut $addr: u16 = @_hex16($ap)
-    @twi_start()
+    ram imut $sla: u8 = (@_hex16($ap) & 0x7F) * 2
     switch *$op {
         119 -> { # 'w'
-            ? $r2 == 0 { @twi_stop() @eperr() return }
+            ? $r2 == 0 { @eperr() return }
             ram ptr u8 $bp = $r2
-            @twi_write(($addr & 0x7F) * 2)
-            @twi_write(@_hex16($bp) & 0xFF)
-            @twi_stop()
+            ? @i2c_select($sla) == 0 { @eperr() return }
+            ? @i2c_tx(@_hex16($bp) & 0xFF) != I2C_ST_DATAW {
+                @i2c_stop()
+                @eperr()
+                return
+            }
+            @i2c_stop()
             @puts("ok\n")
-            return
         }
         114 -> { # 'r'
-            @twi_write(($addr & 0x7F) * 2 + 1)
-            ram imut $v: u8 = @twi_read_nack()
-            @twi_stop()
+            ? @i2c_select($sla + 1) == 0 { @eperr() return }
+            ram imut $v: u8 = @i2c_rx(0)
+            @i2c_stop()
+            ? @i2c_rx_status() != 0x58 { @eperr() return }
             @puts("0x")
             @put_hex($v)
             @nl()
-            return
         }
-        * -> {
-            @twi_stop()
-            @eperr()
-        }
+        * -> { @eperr() }
     }
 }

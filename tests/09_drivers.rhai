@@ -54,18 +54,20 @@ fn install(lines) {
 
 // ikdasm:begin drivers/ikd/lm75.sh
 let LM75 = [
-    "hex drv/lm75 494B44015B7FFF0048FF0000300001903002080100300208",
-    "hex drv/lm75 30000191300208300330043001010719091E010118160702",
-    "hex drv/lm75 0080152131012D30090100091107010119300A012E300901",
-    "hex drv/lm75 0115010512300A010A300900300001903002080101300208",
-    "hex drv/lm75 03300208300100",
+    "hex drv/lm75 494B44017F80FF0059FF0000300001082379019030020118",
+    "hex drv/lm75 237901003002012823793000011023790191300201402379",
+    "hex drv/lm75 300330043001010719091E0101181607020080152142012D",
+    "hex drv/lm75 30090100091107010119300A012E3009010115010512300A",
+    "hex drv/lm75 010A30090030000108237901903002011823790101300201",
+    "hex drv/lm75 282379033002012823793001001B217D24300F",
 ];
 // ikdasm:end
 // ikdasm:begin drivers/ikd/pcf8574.sh
 let PCF8574 = [
-    "hex drv/pcf8574 494B440136B100150421010001FF200503070600300001",
-    "hex drv/pcf8574 4030020830020830010030000141300208300430010001",
-    "hex drv/pcf8574 01030107151804213005001620051A0500152005",
+    "hex drv/pcf8574 494B44014D09001F0432010001FF200503300001082347",
+    "hex drv/pcf8574 0140300201182347073002012823473001060000300001",
+    "hex drv/pcf8574 0823470141300201402347300430010001010301071518",
+    "hex drv/pcf8574 04214105001620051A05001520051B214B24300F",
 ];
 // ikdasm:end
 // ikdasm:begin tests/ikd/spin.sh
@@ -103,7 +105,7 @@ has("images are files under drv", cmd("ls ext/drv"), "lm75");
 
 // ===== load on demand =======================================================
 out_is("io loads lm75 and reads the sensor", cmd("io lm75 r"), "25.0");
-out_is("lm75 is resident after first use", cmd("drv"), "0 lm75 91");
+out_is("lm75 is resident after first use", cmd("drv"), "0 lm75 127");
 out_is("second read runs from the cache", cmd("io lm75 r"), "25.0");
 out_is("lm75 config write prints nothing", cmd("io lm75 w 0"), "");
 out_is("op the driver does not provide errors", cmd("io lm75 i"), "?");
@@ -111,7 +113,7 @@ out_is("unknown op letter errors", cmd("io lm75 x"), "?");
 out_is("io without an op errors", cmd("io lm75"), "?");
 
 out_is("pcf8574 init drives the port high", cmd("io pcf8574 r"), "255");
-out_is("both drivers resident", cmd("drv"), "0 lm75 91\n1 pcf8574 54");
+out_is("both drivers resident", cmd("drv"), "0 lm75 127\n1 pcf8574 77");
 out_is("write the port (hex argument)", cmd("io pcf8574 w 0x5A"), "");
 out_is("read back the written value", cmd("io pcf8574 r"), "90");
 out_is("ctl sets one pin from driver data", cmd("io pcf8574 c 0 1"), "");
@@ -125,10 +127,10 @@ out_is("port follows the variable", cmd("io pcf8574 r"), "15");
 // ===== drivers load without the volume being mounted =========================
 no_err("unmount the external EEPROM", cmd("umnt ext"));
 no_err("unload lm75", cmd("drv ul lm75"));
-out_is("lm75 left the cache", cmd("drv"), "1 pcf8574 54");
+out_is("lm75 left the cache", cmd("drv"), "1 pcf8574 77");
 out_is("unloading it again errors", cmd("drv ul lm75"), "?");
 out_is("lm75 reloads from the unmounted EEPROM", cmd("io lm75 r"), "25.0");
-out_is("reload took the free slot", cmd("drv"), "0 lm75 91\n1 pcf8574 54");
+out_is("reload took the free slot", cmd("drv"), "0 lm75 127\n1 pcf8574 77");
 no_err("mount the external EEPROM again", cmd("mnt 2 ext"));
 
 // ===== faults are contained =================================================
@@ -137,13 +139,13 @@ check("install spin", install(SPIN));
 check("install sp", install(SP));
 no_err("back to the root (2)", cmd("cd /"));
 out_is("operand stack underflow is fault 2", cmd("io sp r"), "!2");
-out_is("loading sp evicted the least recently used driver", cmd("drv"), "0 lm75 91\n1 sp 9");
+out_is("loading sp evicted the least recently used driver", cmd("drv"), "0 lm75 127\n1 sp 9");
 out_is("writing SPL is refused (fault 6)", cmd("io sp w"), "!6");
 out_is("endless loop stops at the budget (fault 5)", cmd("io spin r"), "!5");
 out_is("spin evicted lm75, not the newer sp", cmd("drv"), "0 spin 2\n1 sp 9");
 out_is("shell still works after faults", cmd("say alive"), "alive");
 out_is("pcf8574 reloads and its init runs again", cmd("io pcf8574 r"), "255");
-out_is("pcf8574 took the slot of sp", cmd("drv"), "0 spin 2\n1 pcf8574 54");
+out_is("pcf8574 took the slot of sp", cmd("drv"), "0 spin 2\n1 pcf8574 77");
 
 // ===== image validation =====================================================
 no_err("unload everything", cmd("drv ul spin"));

@@ -420,6 +420,7 @@
 @cmd_fmt($arg: u16) {
     ram mut $dev: u8 = DEV_ROOT
     ? $arg != 0 { @atoi($arg) & 0xFF -> $dev }
+    ? @blk_present($dev) == 0 { @eperr() return }
     @fs_format($dev)
     ? $dev == DEV_ROOT {
         ram ptr u16 $cw = CWD_LOC
@@ -438,7 +439,9 @@
     ram imut $loc: u16 = @fs_resolve($pa, @_cwd())
     ? $loc == 0xFFFF { @eperr() return }
     ? @fs_type(@loc_dev($loc), @loc_node($loc)) != FS_DIR { @eperr() return }
+    ? @blk_present($dev) == 0 { @eperr() return }
     ? @fs_blank($dev) == 1 { @fs_format($dev) }
+    ? @blk_error() != 0 { return }
     ? @mount_add($loc, $dev) == 0 { @eperr() }
 }
 @cmd_umount($arg: u16) {
@@ -655,6 +658,20 @@
     }
 }
 
+# Run one top-level command line, then report a storage failure it caused as
+# "!io <dev>" (see fs/block.ik).
+@cmd_line($line: u16) {
+    @blk_clear()
+    @cmd_exec($line)
+    ram imut $e: u8 = @blk_error()
+    ? $e != 0 {
+        @puts("!io ")
+        @put_u16($e - 1)
+        @nl()
+        @blk_clear()
+    }
+}
+
 @bg_run() {
     @sei()
     ram imut $pid: u8 = @getpid()
@@ -671,7 +688,7 @@
         ? $k >= $len {
             ? $j > 0 {
                 0 -> *($sb + $j)
-                @cmd_exec($sb)
+                @cmd_line($sb)
             }
             @sys_exit()
         }
@@ -681,7 +698,7 @@
         ram imut $c: u8 = @fs_data_byte(@loc_dev($loc2), @loc_node($loc2), $k)
         ? $c == 10 {
             0 -> *($sb + $j)
-            @cmd_exec($sb)
+            @cmd_line($sb)
             0 -> $j
             @sys_yield()
         } : {

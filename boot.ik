@@ -30,6 +30,7 @@ import kernel/memory
 import arch/cpu
 import arch/timer
 import drivers/serial
+import drivers/i2c
 import drivers/bus
 import kernel/sched
 import kernel/syscall

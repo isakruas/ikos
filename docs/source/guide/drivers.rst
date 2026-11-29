@@ -90,8 +90,8 @@ Using a driver
    /$ io pcf8574 r
    91
    /$ drv
-   0 lm75 91
-   1 pcf8574 54
+   0 lm75 127
+   1 pcf8574 77
 
 ``io <name> <op> [a] [b]`` loads the driver if needed and runs op ``i``\ nit,
 ``r``\ d, ``w``\ r or ``c``\ tl with arguments ``a`` and ``b`` (decimal

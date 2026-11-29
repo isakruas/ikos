@@ -92,6 +92,8 @@ const VMF_DIV:    u8 = 7       # division by zero
 const VMF_CALL:   u8 = 8       # return stack overflow
 const VMF_DATA:   u8 = 9       # data index out of range
 const VMF_BUSY:   u8 = 10      # interpreter already running (another process)
+const VMF_DEV:    u8 = 11      # the driver reported a device error (SYS FAIL)
+const VMF_BUS:    u8 = 12      # TWI bus timeout
 const VM_NOOP:    u8 = 0xFF    # the driver does not provide the op
 
 # I/O window drivers may touch through SYS IN/OUT (data-space addresses). The
@@ -225,35 +227,47 @@ ram mut $vm_busy:  u8  = 0
     @_vm_push($r)
 }
 
-# System calls (OP_SYS n). Stack effects in brackets.
-#   0 START  []           TWI start / repeated start
+# System calls (OP_SYS n). Stack effects in brackets. TWI calls go through the
+# kernel I2C master (drivers/i2c.ik); a bus timeout faults the op (VMF_BUS).
+#   0 START  [-> st]      TWI start / repeated start, push TWSR status
 #   1 STOP   []           TWI stop
-#   2 TX     [v -> st]    TWI write byte, push TWI status & 0xF8
+#   2 TX     [v -> st]    TWI write byte, push TWSR status
 #   3 RXA    [-> v]       TWI read byte, ACK
 #   4 RXN    [-> v]       TWI read byte, NACK
 #   5 SPI    [v -> v]     SPI master transfer
 #   6 IN     [addr -> v]  read an I/O register (driver window only)
 #   7 OUT    [addr v ->]  write an I/O register (driver window only)
-#   8 SLEEP  [ticks ->]   sleep, yielding to other processes
+#   8 SLEEP  [ticks ->]   sleep, yielding to other processes (ends an open
+#                         TWI transaction first)
 #   9 PUTC   [c ->]       print a character
 #   10 PUTU  [v ->]       print unsigned decimal
 #   11 PUTX  [v ->]       print hexadecimal
 #   12 PUTI  [v ->]       print signed decimal
 #   13 ADC   [ch -> v]    10-bit ADC conversion
 #   14 TICKS [-> t]       scheduler ticks since boot
+#   15 FAIL  []           end the op with VMF_DEV (device did not respond)
+@_vm_twi_status($st: u8) {
+    ? $st == I2C_TIMEOUT {
+        VMF_BUS -> $vm_fault
+        return
+    }
+    @_vm_push($st)
+}
+@_vm_twi_byte($v: u8) {
+    ? @i2c_rx_status() == I2C_TIMEOUT {
+        VMF_BUS -> $vm_fault
+        return
+    }
+    @_vm_push($v)
+}
+
 @_vm_sys($n: u8) {
     switch $n {
-        0 -> {
-            @twi_init(72)
-            @twi_start()
-        }
-        1 -> { @twi_stop() }
-        2 -> {
-            @twi_write(@_vm_pop() & 0xFF)
-            @_vm_push(%TWI0_STATUS_REG & 0xF8)
-        }
-        3 -> { @_vm_push(@twi_read_ack()) }
-        4 -> { @_vm_push(@twi_read_nack()) }
+        0 -> { @_vm_twi_status(@i2c_start()) }
+        1 -> { @i2c_stop() }
+        2 -> { @_vm_twi_status(@i2c_tx(@_vm_pop() & 0xFF)) }
+        3 -> { @_vm_twi_byte(@i2c_rx(1)) }
+        4 -> { @_vm_twi_byte(@i2c_rx(0)) }
         5 -> {
             ram ptr u8 $f = SPI_READY
             ? *$f == 0 {
@@ -275,7 +289,12 @@ ram mut $vm_busy:  u8  = 0
             ram ptr u8 $p = $a
             ($v & 0xFF) -> *$p
         }
-        8 -> { @sys_sleep(@_vm_pop()) }
+        8 -> {
+            # Other processes may use the bus while this one sleeps, so an open
+            # TWI transaction is ended first.
+            @i2c_stop()
+            @sys_sleep(@_vm_pop())
+        }
         9 -> { @putc(@_vm_pop() & 0xFF) }
         10 -> { @put_u16(@_vm_pop()) }
         11 -> { @put_hex(@_vm_pop()) }
@@ -292,6 +311,7 @@ ram mut $vm_busy:  u8  = 0
             @_vm_push(@adc_read(@_vm_pop() & 0x07))
         }
         14 -> { @_vm_push(@uptime()) }
+        15 -> { VMF_DEV -> $vm_fault }
         * -> { VMF_OPCODE -> $vm_fault }
     }
 }
@@ -398,6 +418,8 @@ ram mut $vm_busy:  u8  = 0
             }
         }
     }
+    # An op that faulted (or forgot) may still own the TWI bus.
+    @i2c_release()
     0 -> $vm_busy
     return $rc
 }
@@ -512,7 +534,8 @@ ram mut $drv_err: u8 = 0
         VMF_BUSY -> $drv_err
         return 0xFF
     }
-    ram mut $loc: u16 = @_drv_lookup(DEV_I2C, $name)
+    ram mut $loc: u16 = 0xFFFF
+    ? @blk_present(DEV_I2C) == 1 { @_drv_lookup(DEV_I2C, $name) -> $loc }
     ? $loc == 0xFFFF { @_drv_lookup(DEV_ROOT, $name) -> $loc }
     ? $loc == 0xFFFF { return 0xFF }
     ram imut $dev: u8 = @loc_dev($loc)

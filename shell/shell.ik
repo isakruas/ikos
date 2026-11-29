@@ -35,7 +35,7 @@
     ? *$len > 0 {
         ram ptr u8 $buf = LINE_BUF
         0 -> *($buf + *$len)
-        @cmd_exec(LINE_BUF)
+        @cmd_line(LINE_BUF)
         0 -> *$len
     }
     @_prompt()

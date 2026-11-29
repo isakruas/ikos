@@ -93,7 +93,7 @@ INSNS = {
 SYSCALLS = {
     "start": 0, "stop": 1, "tx": 2, "rxa": 3, "rxn": 4, "spi": 5,
     "in": 6, "out": 7, "sleep": 8, "putc": 9, "putu": 10, "putx": 11,
-    "puti": 12, "adc": 13, "ticks": 14,
+    "puti": 12, "adc": 13, "ticks": 14, "fail": 15,
 }
 
 SIZES = {None: 1, "u8": 2, "u16": 3, "data": 2, "label": 2, "sys": 2}
