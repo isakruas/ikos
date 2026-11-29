@@ -46,8 +46,40 @@
 
 @nl() { @putc(10) }
 
+# Fixed console messages, kept in flash (not SRAM). @putm prints one by id.
+const MSG_BANNER: u8 = 0
+const MSG_CLS: u8 = 1
+const MSG_PROMPT: u8 = 2
+const MSG_T: u8 = 3
+const MSG_SP4: u8 = 4
+const MSG_BAR: u8 = 5
+const MSG_LAST: u8 = 6
+const MSG_MID: u8 = 7
+const MSG_MORE: u8 = 8
+const MSG_IO: u8 = 9
+const MSG_STK: u8 = 10
+const MSG_0X: u8 = 11
+const MSG_OK: u8 = 12
+
+@putm($id: u8) {
+    flash str $T = "\nikOS 0.1.0 Sauva GPL-3.0+\n\x00\x1b[2J\x1b[H\x00$ \x00T: \x00    \x00|   \x00`-- \x00|-- \x00 ...\x00!io \x00\n!stk \x000x\x00ok\n\x00"
+    ram mut $pos: u16 = 0
+    ram mut $n: u8 = 0
+    loop 0..512 -> $k {
+        ram imut $c: u8 = $T[$pos]
+        ? $n == $id {
+            ? $c == 0 { return }
+            @putc($c)
+        } : {
+            ? $c == 0 { $n + 1 -> $n }
+        }
+        $pos + 1 -> $pos
+    }
+}
+
+
 @kbanner() {
-    @puts("\nikOS 0.1.0 Sauva GPL-3.0+\n")
+    @putm(MSG_BANNER)
 }
 
 # Terse error reply (shared so command text stays out of SRAM).

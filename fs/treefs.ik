@@ -117,6 +117,7 @@ const FAT_DATA:   u16 = 180
 
 # Appends a single byte $c to the end of file $i.
 @fs_append_byte($dev: u8, $i: u16, $c: u8) {
+    @drv_forget($dev, $i)
     ram imut $len: u16 = @fs_len($dev, $i)
     ? $dev == 2 {
         ? $len < 256 {
@@ -169,7 +170,20 @@ const FAT_DATA:   u16 = 180
         @blk_write($dev, $k, 0)
     }
     @_set_fclust($dev, 0, FAT_FREE)
+    # Volume id (root node bytes 13..14): lets the kernel notice that a
+    # removable volume was swapped for another one (see kernel/driver.ik).
+    ($fs_vol_seq + @uptime()) | 1 -> $fs_vol_seq
+    @blk_write($dev, FS_VOLID, $fs_vol_seq & 0xFF)
+    @blk_write($dev, FS_VOLID + 1, ($fs_vol_seq / 256) & 0xFF)
     @blk_write($dev, 0, FS_DIR)
+}
+
+const FS_VOLID: u16 = 13
+ram mut $fs_vol_seq: u16 = 0x5A3C
+@fs_volid($dev: u8) -> u16 {
+    ram imut $lo: u16 = @blk_read($dev, FS_VOLID)
+    ram imut $hi: u16 = @blk_read($dev, FS_VOLID + 1)
+    return $lo + ($hi * 256)
 }
 
 @fs_blank($dev: u8) -> u8 {
@@ -356,11 +370,13 @@ const FAT_DATA:   u16 = 180
 # overwrite: just zeroing the length would orphan the old clusters and leave the
 # next append linking onto stale chain state.
 @fs_truncate($dev: u8, $i: u16) {
+    @drv_forget($dev, $i)
     @_free_chain($dev, $i)
     @_set_len($dev, $i, 0)
 }
 
 @fs_delete($dev: u8, $i: u16) -> u8 {
+    @drv_forget($dev, $i)
     ? @fs_type($dev, $i) == FS_DIR {
         ram imut $nnodes: u16 = @fs_nnodes($dev)
         loop 0..$nnodes -> $k {

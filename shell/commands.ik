@@ -104,7 +104,7 @@
     #@_append_str($n, "say ps say peek poke kill spi i2c adc set if rep up cls\n")
 }
 
-@cmd_ps() {
+@cmd_ps($arg: u16) {
     ram ptr u8 $st = PROC_STATE
     loop 0..NPROC -> $i {
         ram imut $s: u8 = *($st + $i)
@@ -123,13 +123,13 @@
     }
 }
 
-@cmd_uptime() {
-    @puts("T: ")
+@cmd_uptime($arg: u16) {
+    @putm(MSG_T)
     @put_u16(@uptime())
     @nl()
 }
 
-@cmd_clear() { @puts("\x1b[2J\x1b[H") }
+@cmd_clear($arg: u16) { @putm(MSG_CLS) }
 
 @cmd_say($arg: u16) {
     ? $arg != 0 {
@@ -184,7 +184,7 @@
         @_pname(@loc_dev($x), @loc_node($x))
     }
 }
-@cmd_pwd() {
+@cmd_pwd($arg: u16) {
     ? @_cwd() == 0 { @putc(47) } : { @_pwd(@_cwd()) }
     @nl()
 }
@@ -429,16 +429,16 @@
     ram ptr u8 $tl = TREE_LAST
     ? $depth > 0 {
         loop 1..$depth -> $a {
-            ? *($tl + $a) == 1 { @puts("    ") } : { @puts("|   ") }
+            ? *($tl + $a) == 1 { @putm(MSG_SP4) } : { @putm(MSG_BAR) }
         }
-        ? $last == 1 { @puts("`-- ") } : { @puts("|-- ") }
+        ? $last == 1 { @putm(MSG_LAST) } : { @putm(MSG_MID) }
         $last -> *($tl + $depth)
     }
     ram imut $dev: u8 = @loc_dev($loc)
     ram imut $node: u16 = @loc_node($loc)
     @_pname($dev, $node)
     ? @fs_type($dev, $node) == FS_DIR { @putc(47) }
-    ? $more == 1 { @puts(" ...") }
+    ? $more == 1 { @putm(MSG_MORE) }
     @nl()
 }
 
@@ -685,6 +685,7 @@
 }
 
 # drv            list resident drivers (slot, name, code bytes)
+# drv ls         list installed drivers (device, name, image bytes)
 # drv ld <name>  load drv/<name> and run its init op
 # drv ul <name>  unload a resident driver
 @cmd_drv($arg: u16) {
@@ -693,8 +694,16 @@
         return
     }
     ram imut $name: u16 = @_split($arg)
-    ? $name == 0 { @eperr() return }
     ram ptr u8 $op = $arg
+    ? $name == 0 {
+        # drv ls: the driver index (installed images)
+        ? *$op == 108 { ? *($op + 1) == 115 { ? *($op + 2) == 0 {
+            @drv_index()
+            return
+        } } }
+        @eperr()
+        return
+    }
     ? @_streq($op, "ld") == 1 {
         ? @drv_load($name) == 0xFF {
             ? @drv_last_fault() != 0 { @_drv_fault(@drv_last_fault()) } : { @eperr() }
@@ -711,11 +720,32 @@
 }
 
 # io <name> <op> [a] [b]   run op i(nit), r(ead), w(rite) or c(trl) of driver
-# <name>, loading it on first use. A result left by the op is printed.
+# <name>, loading it on first use. A result left by the op is printed
+# (signed if the image is flagged so).
 @cmd_io($arg: u16) {
-    ? $arg == 0 { @eperr() return }
+    ? @_io_run($arg) == 0 { return }
+    ? @vm_has_result() == 1 {
+        ram imut $v: u16 = @vm_result()
+        ? @drv_signed($io_slot) == 1 {
+            ? $v >= 0x8000 {
+                @putc(45)
+                @put_u16(0 - $v)
+                @nl()
+                return
+            }
+        }
+        @put_u16($v)
+        @nl()
+    }
+}
+
+# Parse and run an `io` argument line. Returns 1 on success (result, if any,
+# in @vm_result), 0 after printing the error.
+ram mut $io_slot: u8 = 0
+@_io_run($arg: u16) -> u8 {
+    ? $arg == 0 { @eperr() return 0 }
     ram imut $opp: u16 = @_split($arg)
-    ? $opp == 0 { @eperr() return }
+    ? $opp == 0 { @eperr() return 0 }
     ram imut $ap: u16 = @_split($opp)
     ram mut $bp: u16 = 0
     ? $ap != 0 { @_split($ap) -> $bp }
@@ -727,21 +757,19 @@
         119 -> { 2 -> $op }     # w
         99  -> { 3 -> $op }     # c
     }
-    ? $op == 0xFF { @eperr() return }
+    ? $op == 0xFF { @eperr() return 0 }
     ram imut $a: u16 = @_num($ap)
     ram imut $b: u16 = @_num($bp)
     ram imut $s: u8 = @drv_load($arg)
     ? $s == 0xFF {
         ? @drv_last_fault() != 0 { @_drv_fault(@drv_last_fault()) } : { @eperr() }
-        return
+        return 0
     }
+    $s -> $io_slot
     ram imut $rc: u8 = @vm_call($s, $op, $a, $b)
-    ? $rc == VM_NOOP { @eperr() return }
-    ? $rc != 0 { @_drv_fault($rc) return }
-    ? @vm_has_result() == 1 {
-        @put_u16(@vm_result())
-        @nl()
-    }
+    ? $rc == VM_NOOP { @eperr() return 0 }
+    ? $rc != 0 { @_drv_fault($rc) return 0 }
+    return 1
 }
 
 # Run one top-level command line, then report a storage failure it caused as
@@ -751,7 +779,7 @@
     @cmd_exec($line)
     ram imut $e: u8 = @blk_error()
     ? $e != 0 {
-        @puts("!io ")
+        @putm(MSG_IO)
         @put_u16($e - 1)
         @nl()
         @blk_clear()
@@ -887,59 +915,69 @@
         @loc_node($loc) -> *$rn
 
         # Run command with output redirected
-        @cmd_exec($line)
+        @_cmd_dispatch($line)
 
         # Reset redirection mode
         0 -> *$rm
         return
     }
 
+    @_cmd_dispatch($line)
+}
+
+# Run one command (redirection already applied). Kept out of @cmd_exec so a
+# redirected command does not stack a second copy of @cmd_exec's frame.
+@_cmd_dispatch($line: u16) {
     ram ptr u8 $cmd = $line
     ? *$cmd == 0 { return }
     ram imut $raw: u16 = @_split($line)
     ram imut $ci: u8 = @_cmd_index($cmd)
+    ? $ci == 0xFF { @eperr() return }
+    # Commands are called through a function pointer, so each keeps its own
+    # stack frame instead of being merged into this one.
+    ram mut $f: fn(u16) = &@cmd_set
+    ram mut $arg: u16 = $raw
     # set / if / rep evaluate their own arguments (and may defer `$var`
     # expansion to each run of a loop body), so they get the raw text.
-    switch $ci {
-        0 -> { @cmd_set($raw) return }    # set
-        1 -> { @cmd_if($raw) return }    # if
-        2 -> { @cmd_repeat($raw) return }    # rep
-    }
-    ram mut $arg: u16 = 0
-    ? $raw != 0 {
-        @_expand($raw, EXPAND)
-        EXPAND -> $arg
+    ? $ci >= 3 {
+        0 -> $arg
+        ? $raw != 0 {
+            @_expand($raw, EXPAND)
+            EXPAND -> $arg
+        }
     }
     switch $ci {
-        3 -> { @cmd_ps() return }    # ps
-        4 -> { @cmd_uptime() return }    # up
-        5 -> { @cmd_clear() return }    # cls
-        6 -> { @cmd_say($arg) return }    # say
-        7 -> { @cmd_pwd() return }    # pwd
-        8 -> { @cmd_cd($arg) return }    # cd
-        9 -> { @cmd_ls($arg) return }    # ls
-        10 -> { @cmd_mkdir($arg) return }    # mkd
-        11 -> { @cmd_new($arg) return }    # new
-        12 -> { @cmd_cat($arg) return }    # cat
-        13 -> { @cmd_rm($arg) return }    # rm
-        14 -> { @cmd_cp($arg) return }    # cp
-        15 -> { @cmd_mv($arg) return }    # mv
-        16 -> { @cmd_fmt($arg) return }    # fmt
-        17 -> { @cmd_mount($arg) return }    # mnt
-        18 -> { @cmd_umount($arg) return }    # umnt
-        19 -> { @cmd_run($arg) return }    # run
-        20 -> { @cmd_peek($arg) return }    # peek
-        21 -> { @cmd_poke($arg) return }    # poke
-        22 -> { @cmd_sbi($arg) return }    # sbi
-        23 -> { @cmd_cbi($arg) return }    # cbi
-        24 -> { @cmd_slp($arg) return }    # slp
-        25 -> { @cmd_spi($arg) return }    # spi
-        26 -> { @cmd_i2c($arg) return }    # i2c
-        27 -> { @cmd_adc($arg) return }    # adc
-        28 -> { @cmd_kill($arg) return }    # kill
-        29 -> { @cmd_hex($arg) return }    # hex
-        30 -> { @cmd_drv($arg) return }    # drv
-        31 -> { @cmd_io($arg) return }    # io
+        1 -> { &@cmd_if -> $f }
+        2 -> { &@cmd_repeat -> $f }
+        3 -> { &@cmd_ps -> $f }
+        4 -> { &@cmd_uptime -> $f }
+        5 -> { &@cmd_clear -> $f }
+        6 -> { &@cmd_say -> $f }
+        7 -> { &@cmd_pwd -> $f }
+        8 -> { &@cmd_cd -> $f }
+        9 -> { &@cmd_ls -> $f }
+        10 -> { &@cmd_mkdir -> $f }
+        11 -> { &@cmd_new -> $f }
+        12 -> { &@cmd_cat -> $f }
+        13 -> { &@cmd_rm -> $f }
+        14 -> { &@cmd_cp -> $f }
+        15 -> { &@cmd_mv -> $f }
+        16 -> { &@cmd_fmt -> $f }
+        17 -> { &@cmd_mount -> $f }
+        18 -> { &@cmd_umount -> $f }
+        19 -> { &@cmd_run -> $f }
+        20 -> { &@cmd_peek -> $f }
+        21 -> { &@cmd_poke -> $f }
+        22 -> { &@cmd_sbi -> $f }
+        23 -> { &@cmd_cbi -> $f }
+        24 -> { &@cmd_slp -> $f }
+        25 -> { &@cmd_spi -> $f }
+        26 -> { &@cmd_i2c -> $f }
+        27 -> { &@cmd_adc -> $f }
+        28 -> { &@cmd_kill -> $f }
+        29 -> { &@cmd_hex -> $f }
+        30 -> { &@cmd_drv -> $f }
+        31 -> { &@cmd_io -> $f }
     }
-    @eperr()
+    @$f($arg)
 }

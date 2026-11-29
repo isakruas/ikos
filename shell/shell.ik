@@ -20,7 +20,7 @@
 
 @_prompt() {
     ? @_cwd() == 0 { @putc(47) } : { @_pwd(@_cwd()) }
-    @puts("$ ")
+    @putm(MSG_PROMPT)
 }
 
 # Finish the current line: run it (only if non-empty) and show a fresh prompt.

@@ -30,7 +30,7 @@
     }
     ram ptr u8 $a = $arg
     ram imut $r: u8 = @spi_transfer(@_hex16($a) & 0xFF)
-    @puts("0x")
+    @putm(MSG_0X)
     @put_hex($r)
     @nl()
 }
@@ -67,14 +67,14 @@
                 return
             }
             @i2c_stop()
-            @puts("ok\n")
+            @putm(MSG_OK)
         }
         114 -> { # 'r'
             ? @i2c_select($sla + 1) == 0 { @eperr() return }
             ram imut $v: u8 = @i2c_rx(0)
             @i2c_stop()
             ? @i2c_rx_status() != 0x58 { @eperr() return }
-            @puts("0x")
+            @putm(MSG_0X)
             @put_hex($v)
             @nl()
         }

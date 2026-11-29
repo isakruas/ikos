@@ -110,7 +110,7 @@ const STK_MARGIN: u16 = 96
 @_stk_fault($pid: u8) {
     ram ptr u8 $rm = REDIRECT_MODE
     0 -> *$rm
-    @puts("\n!stk ")
+    @putm(MSG_STK)
     @put_u16($pid)
     @nl()
     ? $pid == 0 {

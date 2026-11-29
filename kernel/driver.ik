@@ -28,7 +28,7 @@
 #   5      CRC-8 (std/crc @crc8, poly 0x8C) of the code bytes
 #   6..9   entry offsets of ops 0..3 (init, rd, wr, ctl); 0xFF = not provided
 #   10     data bytes used (0..DRV_DATA), zeroed when the image is loaded
-#   11     reserved, 0
+#   11     flags: bit 0 = results are signed (printed as such by `io`)
 #   12..   code
 #
 # The machine is a 16-bit stack machine: an operand stack of VM_STACK words,
@@ -111,6 +111,10 @@ ram mut $drv_data:  u8[16]  = 0    # DRV_SLOTS * DRV_DATA
 ram mut $drv_entry: u8[8]   = 0    # DRV_SLOTS * DRV_OPS
 ram mut $drv_len:   u8[2]   = 0    # code length; 0 = free slot
 ram mut $drv_age:   u8[2]   = 0    # LRU stamp
+ram mut $drv_flags: u8[2]   = 0    # image flags (header byte 11)
+ram mut $drv_src:   u16[2]  = 0    # packed location of the image file
+ram mut $drv_vol:   u16[2]  = 0    # volume id of that volume at load time
+ram mut $drv_crc:   u8[2]   = 0    # image CRC (header byte 5)
 ram mut $drv_clock: u8      = 0
 
 ram mut $vm_stk:   u16[12] = 0
@@ -470,9 +474,8 @@ ram mut $vm_busy:  u8  = 0
     0 -> *($nb + FS_NAMELEN)
 }
 
-# Location of drv/<name> on volume $dev, or 0xFFFF.
-@_drv_lookup($dev: u8, $name: ptr ram u8) -> u16 {
-    ? @fs_ok($dev) == 0 { return 0xFFFF }
+# Node of the drv/ directory at the root of volume $dev, or 0xFFFF.
+@_drv_dir($dev: u8) -> u16 {
     ram ptr u8 $nb = NAME_BUF
     100 -> *$nb                 # "drv"
     114 -> *($nb + 1)
@@ -481,11 +484,51 @@ ram mut $vm_busy:  u8  = 0
     ram imut $d: u16 = @fs_child($dev, 0)
     ? $d == 0xFFFF { return 0xFFFF }
     ? @fs_type($dev, $d) != FS_DIR { return 0xFFFF }
+    return $d
+}
+
+# Location of drv/<name> on volume $dev, or 0xFFFF.
+@_drv_lookup($dev: u8, $name: ptr ram u8) -> u16 {
+    ? @fs_ok($dev) == 0 { return 0xFFFF }
+    ram imut $d: u16 = @_drv_dir($dev)
+    ? $d == 0xFFFF { return 0xFFFF }
     @_drv_setname($name)
     ram imut $n: u16 = @fs_child($dev, $d)
     ? $n == 0xFFFF { return 0xFFFF }
     ? @fs_type($dev, $n) != FS_FILE { return 0xFFFF }
     return @loc($dev, $n)
+}
+
+# `drv ls`: the driver index, i.e. every file in drv/ on the external EEPROM
+# (when present) and on the root volume, as "<dev> <name> <bytes>".
+@drv_index() {
+    loop 0..2 -> $k {
+        ram mut $dev: u8 = DEV_I2C
+        ? $k == 1 { DEV_ROOT -> $dev }
+        ram mut $ok: u8 = 1
+        ? $dev == DEV_I2C { @blk_present(DEV_I2C) -> $ok }
+        ? $ok == 1 { ? @fs_ok($dev) == 0 { 0 -> $ok } }
+        ? $ok == 1 {
+            ram imut $d: u16 = @_drv_dir($dev)
+            ? $d != 0xFFFF {
+                loop 0..@fs_nnodes($dev) -> $i {
+                    ? @fs_is_child($dev, $i, $d) == 1 {
+                        ? @fs_type($dev, $i) == FS_FILE {
+                            @putc($dev + 48)
+                            @putc(32)
+                            loop 0..DRV_NAME -> $j {
+                                ram imut $c: u8 = @fs_name_byte($dev, $i, $j)
+                                ? $c != 0 { @putc($c) }
+                            }
+                            @putc(32)
+                            @put_u16(@fs_len($dev, $i))
+                            @nl()
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 # Slot to load into: a free one, else the least recently used.
@@ -525,8 +568,11 @@ ram mut $drv_err: u8 = 0
     0 -> $drv_err
     ram imut $hit: u8 = @drv_slot($name)
     ? $hit != 0xFF {
-        @_drv_touch($hit)
-        return $hit
+        ? @_drv_fresh($hit) == 1 {
+            @_drv_touch($hit)
+            return $hit
+        }
+        ? $vm_busy == 0 { 0 -> $drv_len[$hit] }
     }
     # A driver op sleeping in another process still runs from its slot, so no
     # slot may be replaced until it finishes.
@@ -568,6 +614,10 @@ ram mut $drv_err: u8 = 0
     loop 0..DRV_DATA -> $k { 0 -> $drv_data[($s * DRV_DATA) + $k] }
     ram ptr u8 $nb = NAME_BUF
     loop 0..DRV_NAME -> $k { *($nb + $k) -> $drv_name[($s * DRV_NAME) + $k] }
+    $h[11] -> $drv_flags[$s]
+    $loc -> $drv_src[$s]
+    @fs_volid($dev) -> $drv_vol[$s]
+    $h[5] -> $drv_crc[$s]
     ($clen & 0xFF) -> $drv_len[$s]
     @_drv_touch($s)
     ram imut $rc: u8 = @vm_call($s, 0, 0, 0)
@@ -581,7 +631,35 @@ ram mut $drv_err: u8 = 0
     return $s
 }
 
+# 1 if the image a resident driver came from is still the one on its volume.
+# Images on the internal volume are tracked by @drv_forget; the external
+# EEPROM can be swapped while the system runs, so for it the volume id, the
+# node and the image CRC are re-read (a few bytes over I2C).
+@_drv_fresh($s: u8) -> u8 {
+    ram imut $src: u16 = $drv_src[$s]
+    ram imut $dev: u8 = @loc_dev($src)
+    ? $dev != DEV_I2C { return 1 }
+    ? @blk_present(DEV_I2C) == 0 { return 0 }
+    ram imut $node: u16 = @loc_node($src)
+    ? @fs_volid($dev) != $drv_vol[$s] { return 0 }
+    ? @fs_type($dev, $node) != FS_FILE { return 0 }
+    ? @fs_data_byte($dev, $node, 5) != $drv_crc[$s] { return 0 }
+    return 1
+}
+
+# The file at ($dev, $node) is being changed or deleted: drop a resident
+# driver loaded from it, unless an op is running (it is then dropped on next
+# use by @_drv_fresh failing the CRC/type check, or by this hook later).
+@drv_forget($dev: u8, $node: u16) {
+    ? $vm_busy != 0 { return }
+    ram imut $l: u16 = @loc($dev, $node)
+    loop 0..DRV_SLOTS -> $s {
+        ? $drv_len[$s] != 0 { ? $drv_src[$s] == $l { 0 -> $drv_len[$s] } }
+    }
+}
+
 @drv_last_fault() -> u8 { return $drv_err }
+@drv_signed($s: u8) -> u8 { return $drv_flags[$s] & 1 }
 
 # `drv` listing: one line per resident driver: slot, name, code bytes.
 @drv_list() {
